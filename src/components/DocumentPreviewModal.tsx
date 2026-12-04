@@ -12,7 +12,7 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { Button, StatusPill } from './ui'
-import { api } from '../api/client'
+import { api, API_BASE_URL } from '../api/client'
 import './DocumentPreviewModal.css'
 
 export interface DocumentPreviewModalProps {
@@ -50,40 +50,48 @@ export default function DocumentPreviewModal({
   const [isLoading, setIsLoading] = useState(true)
 
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
+  const [detectedMimeType, setDetectedMimeType] = useState<string>('')
   const isLocalFileUri = Boolean(fileUrl && fileUrl.startsWith('file://'))
   const validWebUrl = Boolean(fileUrl && !isLocalFileUri)
+  const isBackendProxyUrl = Boolean(
+    fileUrl &&
+      (fileUrl.startsWith('/api/') || fileUrl.startsWith('/admin/') || fileUrl.startsWith(API_BASE_URL)),
+  )
 
   useEffect(() => {
     let active = true
     let createdUrl: string | null = null
 
-    if (open && validWebUrl && fileUrl && (fileUrl.includes('/api/') || fileUrl.includes('/documents/'))) {
+    if (open && validWebUrl && fileUrl && isBackendProxyUrl) {
       setIsLoading(true)
       setHasError(false)
+      setDetectedMimeType('')
       const requestUrl = fileUrl.startsWith('/api/v1/') ? fileUrl.slice('/api/v1'.length) : fileUrl
       api
         .get(requestUrl, { responseType: 'blob' })
         .then((res: { data: Blob }) => {
           if (!active) return
           createdUrl = URL.createObjectURL(res.data)
+          setDetectedMimeType(res.data?.type || '')
           setBlobUrl(createdUrl)
           setIsLoading(false)
         })
         .catch(() => {
           if (!active) return
-          // Direct fileUrl fallback
           setBlobUrl(null)
+          setHasError(true)
           setIsLoading(false)
         })
     } else {
       setBlobUrl(null)
+      setDetectedMimeType('')
     }
 
     return () => {
       active = false
       if (createdUrl) URL.revokeObjectURL(createdUrl)
     }
-  }, [open, fileUrl, validWebUrl])
+  }, [open, fileUrl, validWebUrl, isBackendProxyUrl])
 
   // Reset viewport state when modal opens or URL changes
   useEffect(() => {
@@ -120,7 +128,9 @@ export default function DocumentPreviewModal({
   const handleRotate = () => setRotation((r) => (r + 90) % 360)
 
   const isPdf =
-    fileType === 'pdf' || (fileUrl ? fileUrl.toLowerCase().endsWith('.pdf') : false)
+    fileType === 'pdf' ||
+    detectedMimeType.toLowerCase().includes('pdf') ||
+    (fileUrl ? fileUrl.toLowerCase().endsWith('.pdf') : false)
 
   return (
     <div className="doc-modal-portal" role="dialog" aria-modal="true" aria-label={title}>
