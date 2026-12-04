@@ -126,20 +126,29 @@ function mapPortalDriverStatus(row: PortalDriverRow): DriverStatus {
 }
 
 function mapPortalDocument(doc: {
+  id?: string
   type: string
+  document_type?: string
   number: string
   status: string
   expiry: string
+  file_url?: string | null
+  url?: string | null
+  rejection_reason?: string
 }): Driver['documents'][number] {
   let status: DocStatus = 'Pending'
   if (doc.status === 'Verified') status = 'Verified'
   else if (doc.status === 'Rejected') status = 'Rejected'
   else if (doc.status === 'Expired') status = 'Expired'
   return {
+    id: doc.id,
     type: doc.type,
+    documentType: doc.document_type,
     number: doc.number,
     status,
     expiry: doc.expiry,
+    fileUrl: doc.file_url || doc.url || null,
+    rejectionReason: doc.rejection_reason,
   }
 }
 

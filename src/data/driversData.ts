@@ -3,10 +3,14 @@ export type DriverStatus = 'Online' | 'Busy' | 'Offline' | 'Suspended' | 'New' |
 export type DocStatus = 'Verified' | 'Pending' | 'Rejected' | 'Expired'
 
 export interface DriverDocument {
+  id?: string
   type: string
+  documentType?: string
   number: string
   status: DocStatus
   expiry: string
+  fileUrl?: string | null
+  rejectionReason?: string
 }
 
 export interface DriverTrip {

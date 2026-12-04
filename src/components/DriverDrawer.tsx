@@ -15,8 +15,10 @@ import {
   Route,
   Radio,
   Download,
+  Eye,
 } from 'lucide-react'
-import type { Driver, DriverTrip } from '../data/driversData'
+import type { Driver, DriverDocument, DriverTrip } from '../data/driversData'
+import DocumentPreviewModal from './DocumentPreviewModal'
 import { fetchDriverBookingsAdmin } from '../api/services/adminData'
 import { bookingToDrawerTrip, downloadDriverDetailCsv } from '../lib/driverExport'
 import { useToast } from './Toast'
@@ -55,6 +57,7 @@ export default function DriverDrawer({
   const [trips, setTrips] = useState<DriverTrip[]>([])
   const [tripsLoading, setTripsLoading] = useState(false)
   const [downloading, setDownloading] = useState(false)
+  const [previewDoc, setPreviewDoc] = useState<DriverDocument | null>(null)
 
   useEffect(() => {
     if (!open) return
@@ -278,19 +281,40 @@ export default function DriverDrawer({
                     <th>Number</th>
                     <th>Expiry</th>
                     <th>Status</th>
+                    <th>Preview</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {driver.documents.map((doc) => (
-                    <tr key={doc.type}>
-                      <td>{doc.type}</td>
-                      <td className="drawer-mono">{doc.number}</td>
-                      <td>{doc.expiry}</td>
-                      <td>
-                        <span className={docStatusClass(doc.status)}>{doc.status}</span>
-                      </td>
+                  {driver.documents.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="drawer-table__secondary">No KYC documents uploaded yet.</td>
                     </tr>
-                  ))}
+                  ) : (
+                    driver.documents.map((doc) => (
+                      <tr key={doc.id || doc.type}>
+                        <td>{doc.type}</td>
+                        <td className="drawer-mono">{doc.number}</td>
+                        <td>{doc.expiry}</td>
+                        <td>
+                          <span className={docStatusClass(doc.status)}>{doc.status}</span>
+                        </td>
+                        <td>
+                          {doc.fileUrl ? (
+                            <button
+                              type="button"
+                              className="drawer-action-link"
+                              onClick={() => setPreviewDoc(doc)}
+                              aria-label={`Preview ${doc.type}`}
+                            >
+                              <Eye size={13} /> View
+                            </button>
+                          ) : (
+                            <span className="drawer-table__secondary">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -505,6 +529,19 @@ export default function DriverDrawer({
           </section>
         </div>
       </aside>
+      <DocumentPreviewModal
+        open={Boolean(previewDoc)}
+        onClose={() => setPreviewDoc(null)}
+        title={previewDoc ? `${previewDoc.type} — ${driver.name}` : 'Document Preview'}
+        subtitle={driver.displayId ?? driver.phone}
+        fileUrl={previewDoc?.fileUrl}
+        status={previewDoc?.status}
+        metadata={[
+          { label: 'Document Type', value: previewDoc?.type ?? '—' },
+          { label: 'Number / Key', value: previewDoc?.number ?? '—' },
+          { label: 'Status', value: previewDoc?.status ?? '—' },
+        ]}
+      />
     </>
   )
 }

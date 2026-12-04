@@ -60,8 +60,9 @@ export default function DocumentPreviewModal({
     if (open && validWebUrl && fileUrl && (fileUrl.includes('/api/') || fileUrl.includes('/documents/'))) {
       setIsLoading(true)
       setHasError(false)
+      const requestUrl = fileUrl.startsWith('/api/v1/') ? fileUrl.slice('/api/v1'.length) : fileUrl
       api
-        .get(fileUrl, { responseType: 'blob' })
+        .get(requestUrl, { responseType: 'blob' })
         .then((res: { data: Blob }) => {
           if (!active) return
           createdUrl = URL.createObjectURL(res.data)
@@ -186,7 +187,7 @@ export default function DocumentPreviewModal({
 
             {fileUrl && !hasError ? (
               <a
-                href={fileUrl}
+                href={blobUrl || fileUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="doc-control-btn doc-control-btn--link"
