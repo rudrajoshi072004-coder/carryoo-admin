@@ -59,49 +59,84 @@ export default function DocumentPreviewModal({
   )
 
   useEffect(() => {
-    let active = true
-    let createdUrl: string | null = null
+    let cancelled = false
+    let objectUrl: string | null = null
 
-    if (open && validWebUrl && fileUrl && isBackendProxyUrl) {
-      setIsLoading(true)
-      setHasError(false)
+    if (!open) {
+      setBlobUrl(null)
       setDetectedMimeType('')
-      const requestUrl = fileUrl.startsWith('/api/v1/') ? fileUrl.slice('/api/v1'.length) : fileUrl
-      api
-        .get(requestUrl, { responseType: 'blob' })
-        .then((res: { data: Blob }) => {
-          if (!active) return
-          createdUrl = URL.createObjectURL(res.data)
-          setDetectedMimeType(res.data?.type || '')
-          setBlobUrl(createdUrl)
-          setIsLoading(false)
-        })
-        .catch(() => {
-          if (!active) return
+      setHasError(false)
+      setIsLoading(false)
+      return () => {}
+    }
+
+    setZoom(100)
+    setRotation(0)
+    setHasError(false)
+    setDetectedMimeType('')
+
+    if (!validWebUrl || !fileUrl) {
+      setBlobUrl(null)
+      setIsLoading(false)
+      return () => {}
+    }
+
+    if (!isBackendProxyUrl) {
+      setBlobUrl(null)
+      setIsLoading(true)
+      return () => {}
+    }
+
+    setBlobUrl(null)
+    setIsLoading(true)
+
+    const requestUrl = fileUrl.startsWith('/api/v1/') ? fileUrl.slice('/api/v1'.length) : fileUrl
+    api
+      .get(requestUrl, { responseType: 'blob' })
+      .then((res: { data: Blob }) => {
+        const blob = res.data
+        if (!blob || blob.size === 0) {
+          throw new Error('Empty document response')
+        }
+        const mime = (blob.type || '').toLowerCase()
+        const isSupported =
+          mime.startsWith('image/') ||
+          mime === 'application/pdf' ||
+          mime === 'application/octet-stream' ||
+          mime === ''
+        if (!isSupported) {
+          throw new Error(`Unsupported document MIME type: ${mime}`)
+        }
+
+        objectUrl = URL.createObjectURL(blob)
+        if (!cancelled) {
+          setDetectedMimeType(mime)
+          setBlobUrl(objectUrl)
+          setHasError(false)
+          if (mime === 'application/pdf') {
+            setIsLoading(false)
+          }
+        } else {
+          URL.revokeObjectURL(objectUrl)
+          objectUrl = null
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
           setBlobUrl(null)
           setHasError(true)
           setIsLoading(false)
-        })
-    } else {
-      setBlobUrl(null)
-      setDetectedMimeType('')
-    }
+        }
+      })
 
     return () => {
-      active = false
-      if (createdUrl) URL.revokeObjectURL(createdUrl)
+      cancelled = true
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl)
+        objectUrl = null
+      }
     }
   }, [open, fileUrl, validWebUrl, isBackendProxyUrl])
-
-  // Reset viewport state when modal opens or URL changes
-  useEffect(() => {
-    if (open) {
-      setZoom(100)
-      setRotation(0)
-      setHasError(false)
-      setIsLoading(validWebUrl)
-    }
-  }, [open, fileUrl, validWebUrl])
 
   // Handle escape key
   useEffect(() => {
@@ -131,6 +166,8 @@ export default function DocumentPreviewModal({
     fileType === 'pdf' ||
     detectedMimeType.toLowerCase().includes('pdf') ||
     (fileUrl ? fileUrl.toLowerCase().endsWith('.pdf') : false)
+
+  const mediaSrc = isBackendProxyUrl ? blobUrl : fileUrl || null
 
   return (
     <div className="doc-modal-portal" role="dialog" aria-modal="true" aria-label={title}>
@@ -238,35 +275,51 @@ export default function DocumentPreviewModal({
               </div>
             ) : isPdf && validWebUrl && !hasError ? (
               <div className="doc-pdf-container">
-                <iframe
-                  src={blobUrl || fileUrl!}
-                  title={title}
-                  className="doc-pdf-frame"
-                />
+                {mediaSrc ? (
+                  <iframe
+                    src={mediaSrc}
+                    title={title}
+                    className="doc-pdf-frame"
+                  />
+                ) : (
+                  <div className="doc-canvas-loading">
+                    <RefreshCw size={24} className="doc-spin" />
+                    <span>Loading PDF document…</span>
+                  </div>
+                )}
               </div>
             ) : validWebUrl && !hasError ? (
               <div className="doc-image-viewport">
-                {isLoading && (
+                {(isLoading || !mediaSrc) && (
                   <div className="doc-canvas-loading">
                     <RefreshCw size={24} className="doc-spin" />
                     <span>Loading high-resolution document…</span>
                   </div>
                 )}
-                <img
-                  src={blobUrl || fileUrl!}
-                  alt={title}
-                  className="doc-preview-image"
-                  style={{
-                    transform: `scale(${zoom / 100}) rotate(${rotation}deg)`,
-                    transition: 'transform 0.15s ease-out',
-                    display: isLoading ? 'none' : 'block',
-                  }}
-                  onLoad={() => setIsLoading(false)}
-                  onError={() => {
-                    setIsLoading(false)
-                    setHasError(true)
-                  }}
-                />
+                {mediaSrc ? (
+                  <img
+                    src={mediaSrc}
+                    alt={title}
+                    className="doc-preview-image"
+                    style={{
+                      transform: `scale(${zoom / 100}) rotate(${rotation}deg)`,
+                      transition: 'transform 0.15s ease-out',
+                      display: isLoading ? 'none' : 'block',
+                    }}
+                    onLoad={(e) => {
+                      if (e.currentTarget.naturalWidth > 0 && e.currentTarget.naturalHeight > 0) {
+                        setIsLoading(false)
+                      } else {
+                        setIsLoading(false)
+                        setHasError(true)
+                      }
+                    }}
+                    onError={() => {
+                      setIsLoading(false)
+                      setHasError(true)
+                    }}
+                  />
+                ) : null}
               </div>
             ) : (
               <div className="doc-canvas-empty">
