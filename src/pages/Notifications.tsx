@@ -1,4 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import {
+  fetchAdminNotifications,
+  markAdminNotificationRead,
+  type AdminNotificationItem,
+} from '../api/services/gstInvoices'
 import {
   Bell,
   Send,
@@ -89,9 +95,45 @@ function NotificationsSkeleton() {
 }
 
 export default function Notifications() {
+  const navigate = useNavigate()
   const { t } = useAdminLanguage()
   const { toast } = useToast()
   const { data, loading, error, setData } = useAsyncData(fetchNotifications, [])
+  const [adminAlerts, setAdminAlerts] = useState<AdminNotificationItem[]>([])
+  const [alertsLoading, setAlertsLoading] = useState(true)
+
+  useEffect(() => {
+    let cancelled = false
+    setAlertsLoading(true)
+    void fetchAdminNotifications({ page_size: 25 })
+      .then((res) => {
+        if (!cancelled) setAdminAlerts(res.results)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setAlertsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const handleMarkAlertRead = async (item: AdminNotificationItem, targetRoute?: string) => {
+    if (!item.is_read) {
+      try {
+        await markAdminNotificationRead(item.id)
+        setAdminAlerts((prev) =>
+          prev.map((row) => (row.id === item.id ? { ...row, is_read: true } : row))
+        )
+        window.dispatchEvent(new Event('carryoo:notifications-updated'))
+      } catch {
+        // Keep navigation functional even if mark-read fails transiently
+      }
+    }
+    if (targetRoute) {
+      navigate(targetRoute)
+    }
+  }
 
   const [history, setHistory] = useState<NotificationHistory[] | null>(null)
   const list = history ?? data?.history ?? []
@@ -201,6 +243,76 @@ export default function Notifications() {
           </Button>
         }
       />
+
+      <section style={{ marginBottom: 16 }}>
+        <Card>
+          <CardHeader
+            title="GST & Platform Alerts"
+            subtitle="Live admin notifications from backend"
+          />
+          <CardBody>
+            {alertsLoading ? (
+              <div style={{ fontSize: 13, color: '#64748b' }}>Loading alerts...</div>
+            ) : adminAlerts.length === 0 ? (
+              <div style={{ fontSize: 13, color: '#64748b' }}>No unread or recent alerts.</div>
+            ) : (
+              <div style={{ display: 'grid', gap: 10 }}>
+                {adminAlerts.map((alert) => {
+                  const route =
+                    typeof alert.payload?.route === 'string' && alert.payload.route
+                      ? alert.payload.route
+                      : alert.payload?.booking_id
+                        ? `/gst-invoices?booking=${encodeURIComponent(String(alert.payload.booking_id))}`
+                        : undefined
+                  return (
+                    <div
+                      key={alert.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 12,
+                        padding: '10px 12px',
+                        borderRadius: 8,
+                        border: '1px solid #e2e8f0',
+                        background: alert.is_read ? '#fff' : '#eff6ff',
+                      }}
+                    >
+                      <div style={{ display: 'grid', gap: 2 }}>
+                        <div style={{ fontWeight: 700, fontSize: 13, color: '#0f172a' }}>
+                          {alert.title} {!alert.is_read ? <span style={{ color: '#2563eb' }}>• New</span> : null}
+                        </div>
+                        <div style={{ fontSize: 13, color: '#475569' }}>{alert.message}</div>
+                        <div style={{ fontSize: 11, color: '#64748b' }}>
+                          {new Date(alert.created_at).toLocaleString()}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                        {!alert.is_read ? (
+                          <Button
+                            variant="secondary"
+                            onClick={() => void handleMarkAlertRead(alert)}
+                          >
+                            Mark read
+                          </Button>
+                        ) : null}
+                        {route ? (
+                          <Button
+                            variant="primary"
+                            onClick={() => void handleMarkAlertRead(alert, route)}
+                          >
+                            Open GST Request
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </CardBody>
+        </Card>
+      </section>
 
       <section className="notifications-templates" aria-label="Templates">
         <Card>

@@ -28,6 +28,7 @@ import Reports from './pages/Reports'
 import Notifications from './pages/Notifications'
 import Settings from './pages/Settings'
 import AdminUsers from './pages/AdminUsers'
+import GstInvoices from './pages/GstInvoices'
 import SystemLogs from './pages/SystemLogs'
 
 export default function App() {
@@ -63,6 +64,7 @@ export default function App() {
                     <Route path="notifications" element={<Notifications />} />
                     <Route path="settings" element={<Settings />} />
                     <Route path="admin-users" element={<AdminUsers />} />
+                    <Route path="gst-invoices" element={<GstInvoices />} />
                     <Route path="system-logs" element={<SystemLogs />} />
                   </Route>
                 </Route>
