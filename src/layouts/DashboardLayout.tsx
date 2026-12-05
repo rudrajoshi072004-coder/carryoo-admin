@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { fetchAdminNotifications } from '../api/services/gstInvoices'
 import {
   Bell,
   MessageSquare,
@@ -34,6 +35,7 @@ const pageTitles: Record<string, string> = {
   '/analytics': 'Analytics',
   '/reports': 'Reports',
   '/notifications': 'Notifications',
+  '/gst-invoices': 'GST Invoices',
   '/settings': 'Settings',
   '/admin-users': 'Admin Users',
   '/system-logs': 'System Logs',
@@ -66,6 +68,25 @@ export default function DashboardLayout() {
     return saved === 'dark' ? 'dark' : 'light'
   })
   const currentDate = useMemo(() => formatCurrentDate(), [])
+
+  const [unreadNotifications, setUnreadNotifications] = useState(0)
+
+  useEffect(() => {
+    let cancelled = false
+    const loadUnread = () => {
+      void fetchAdminNotifications({ unread_only: true, page_size: 1 })
+        .then((res) => {
+          if (!cancelled) setUnreadNotifications(res.unread_count ?? 0)
+        })
+        .catch(() => {})
+    }
+    loadUnread()
+    window.addEventListener('carryoo:notifications-updated', loadUnread)
+    return () => {
+      cancelled = true
+      window.removeEventListener('carryoo:notifications-updated', loadUnread)
+    }
+  }, [location.pathname])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -149,7 +170,9 @@ export default function DashboardLayout() {
               title="Notifications"
             >
               <Bell size={18} strokeWidth={1.75} />
-              <span className="dashboard-icon-btn__badge">5</span>
+              {unreadNotifications > 0 ? (
+                <span className="dashboard-icon-btn__badge">{unreadNotifications}</span>
+              ) : null}
             </Link>
 
             <Link

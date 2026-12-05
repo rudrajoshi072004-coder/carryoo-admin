@@ -49,6 +49,7 @@ const menuItems = [
   { label: 'Payments', path: '/payments', icon: CreditCard },
   { label: 'Wallet', path: '/wallet', icon: Wallet },
   { label: 'Documents', path: '/documents', icon: FileText },
+  { label: 'GST Invoices', path: '/gst-invoices', icon: FileBarChart },
   { label: 'Vehicle Types', path: '/vehicles', icon: Car },
   { label: 'Pricing', path: '/pricing', icon: Tags },
   { label: 'Driver Offers', path: '/driver-offers', icon: Sparkles },
