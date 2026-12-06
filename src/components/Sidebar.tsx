@@ -28,6 +28,7 @@ import {
   ShieldAlert,
   History,
   ScrollText,
+  Star,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
@@ -39,6 +40,7 @@ import './Sidebar.css'
 const menuItems = [
   { label: 'Dashboard', path: '/', icon: LayoutDashboard },
   { label: 'Drivers', path: '/drivers', icon: Users },
+  { label: 'Driver Ratings', path: '/driver-ratings', icon: Star },
   { label: 'Customers', path: '/customers', icon: UserRound },
   { label: 'Abuse', path: '/abuse', icon: ShieldAlert },
   { label: 'Action history', path: '/action-history', icon: History },

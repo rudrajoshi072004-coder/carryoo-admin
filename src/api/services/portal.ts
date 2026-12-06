@@ -33,6 +33,7 @@ export type PortalDriverRow = {
   vehicle_body_type?: string
   fuel_type?: string
   rating: string
+  rating_count?: number
   total_trips?: number
   wallet_balance?: string
   joined_at?: string | null

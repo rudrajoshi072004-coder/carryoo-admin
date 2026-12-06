@@ -263,8 +263,26 @@ export default function DriverDrawer({
               <div className="drawer-field">
                 <span className="drawer-field__label">Rating</span>
                 <span className="drawer-field__value drawer-field__value--rating">
-                  <Star size={13} fill="#f59e0b" color="#f59e0b" /> {driver.rating.toFixed(1)}
+                  {driver.rating > 0 ? (
+                    <>
+                      <Star size={13} fill="#f59e0b" color="#f59e0b" /> {driver.rating.toFixed(2)}
+                      {driver.ratingCount ? ` (${driver.ratingCount})` : ''}
+                    </>
+                  ) : (
+                    'Not rated yet'
+                  )}
                 </span>
+              </div>
+              <div className="drawer-field">
+                <span className="drawer-field__label">Customer Feedback</span>
+                <Link
+                  to={`/driver-ratings?driver_id=${encodeURIComponent(driver.id)}`}
+                  onClick={onClose}
+                  className="drawer-field__value"
+                  style={{ color: '#2563eb', fontWeight: 600, textDecoration: 'none' }}
+                >
+                  View Customer Feedback →
+                </Link>
               </div>
             </div>
           </section>
@@ -418,7 +436,11 @@ export default function DriverDrawer({
               </div>
               <div className="drawer-metric">
                 <span className="drawer-metric__label">Rating</span>
-                <strong>{driver.rating.toFixed(1)} ★</strong>
+                <strong>
+                  {driver.rating > 0
+                    ? `${driver.rating.toFixed(2)} ★${driver.ratingCount ? ` (${driver.ratingCount})` : ''}`
+                    : 'Not rated yet'}
+                </strong>
               </div>
             </div>
           </section>

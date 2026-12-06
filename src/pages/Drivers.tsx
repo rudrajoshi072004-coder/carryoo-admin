@@ -451,10 +451,15 @@ export default function Drivers() {
                     </td>
                     <td>{driver.city}</td>
                     <td>
-                      <span className="driver-rating">
-                        <Star size={12} strokeWidth={1.75} fill="#f59e0b" color="#f59e0b" />
-                        {driver.rating.toFixed(1)}
-                      </span>
+                      {driver.rating > 0 ? (
+                        <span className="driver-rating">
+                          <Star size={12} strokeWidth={1.75} fill="#f59e0b" color="#f59e0b" />
+                          {driver.rating.toFixed(2)}
+                          {driver.ratingCount ? ` (${driver.ratingCount})` : ''}
+                        </span>
+                      ) : (
+                        <span className="cy-table__secondary">Not rated yet</span>
+                      )}
                     </td>
                     <td className="cy-table__mono drivers-wallet">
                       {formatWallet(driver.wallet)}

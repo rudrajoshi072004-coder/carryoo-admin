@@ -42,6 +42,7 @@ export interface Driver {
   vehicleType: string
   city: string
   rating: number
+  ratingCount?: number
   wallet: number
   status: DriverStatus
   trips: number
