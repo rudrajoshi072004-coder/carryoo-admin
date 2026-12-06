@@ -8,6 +8,7 @@ import { AdminLanguageProvider } from './i18n/LanguageContext'
 import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
 import Drivers from './pages/Drivers'
+import DriverRatings from './pages/DriverRatings'
 import Orders from './pages/Orders'
 import Customers from './pages/Customers'
 import Abuse from './pages/Abuse'
@@ -44,6 +45,7 @@ export default function App() {
                   <Route element={<DashboardLayout />}>
                     <Route index element={<Dashboard />} />
                     <Route path="drivers" element={<Drivers />} />
+                    <Route path="driver-ratings" element={<DriverRatings />} />
                     <Route path="customers" element={<Customers />} />
                     <Route path="abuse" element={<Abuse />} />
                     <Route path="action-history" element={<ActionHistory />} />

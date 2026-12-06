@@ -8,7 +8,7 @@ export interface DriverPerformancePoint {
   week: string
   completed: number
   cancelled: number
-  avgRating: number
+  avgRating: number | null
 }
 
 export interface CustomerGrowthPoint {
