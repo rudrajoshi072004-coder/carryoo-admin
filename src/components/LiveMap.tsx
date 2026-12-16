@@ -34,6 +34,8 @@ function MapController({
   )
   const selected = located.find((d) => d.id === selectedId) ?? null
 
+  // Depend on the selected id and the located count. The located array and selected
+  // object change on every GPS tick, and fitting the map on those objects restarts the view.
   useEffect(() => {
     if (selected) {
       map.flyTo([selected.lat, selected.lng], 16, { duration: 0.75 })

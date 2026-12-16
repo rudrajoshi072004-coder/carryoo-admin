@@ -1,450 +1,702 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Headphones,
-  Filter,
+  CheckCircle2,
+  Clock,
+  Lock,
   MessageSquare,
+  RefreshCw,
+  Send,
   Ticket,
   UserPlus,
-  XCircle,
-  Send,
 } from 'lucide-react'
-import { ConfirmDialog, SidePanel } from '../components/ConfirmDialog'
-import { PageHeader, Pagination } from '../components/PageHeader'
-import { useToast } from '../components/Toast'
-import { useAdminLanguage } from '../i18n/LanguageContext'
+import { toast } from 'sonner'
 import {
-  Button,
-  EmptyState,
-  SearchInput,
-  Skeleton,
-  StatusPill,
-} from '../components/ui'
-import { useAsyncData } from '../hooks/useAsyncData'
-import { paginate } from '../lib/utils'
-import { fetchSupportAdmin } from '../api/services/adminData'
+  assignSupportTicket,
+  fetchSupportMeta,
+  fetchSupportTicketDetail,
+  listSupportTickets,
+  markSupportTicketRead,
+  replySupportTicket,
+  transitionSupportTicketStatus,
+  updateSupportTicketPriority,
+  type SupportMetaResponse,
+  type SupportTicketDetailResponse,
+  type SupportTicketRecord,
+  type SupportTicketsPageResponse,
+} from '@/api/services/support'
+import { ConfirmDialog, SidePanel } from '@/components/ConfirmDialog'
+import { DataTable, type DataTableColumn } from '@/components/shared/DataTable'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { SearchInput } from '@/components/shared/SearchInput'
+import { StatusBadge } from '@/components/shared/StatusBadge'
+import { TableToolbar } from '@/components/shared/TableToolbar'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
 import {
-  ticketCategories,
-  ticketStatuses,
-  ticketPriorities,
-  supportAgents,
-  type SupportTicket,
-  type TicketCategory,
-  type TicketPriority,
-  type TicketStatus,
-  type LiveChatSession,
-} from '../data/supportData'
-import './Support.css'
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useAdminLanguage } from '@/i18n/LanguageContext'
 
-const PAGE_SIZE = 6
+const PAGE_SIZE = 10
 
-async function fetchSupport() {
-  return fetchSupportAdmin()
-}
-
-function SupportSkeleton() {
-  return (
-    <div className="cy-page" aria-busy="true">
-      <div className="support-kpi-row">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <Skeleton key={i} variant="card" style={{ height: 72 }} />
-        ))}
-      </div>
-      <div className="cy-table-card">
-        {Array.from({ length: 5 }).map((_, i) => (
-          <div key={i} className="cy-skeleton--row">
-            <Skeleton variant="text" style={{ flex: 1 }} />
-          </div>
-        ))}
-      </div>
-    </div>
-  )
+function formatIst(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(iso))
+  } catch {
+    return iso
+  }
 }
 
 export default function Support() {
   const { t } = useAdminLanguage()
-  const { toast } = useToast()
-  const { data, loading, error } = useAsyncData(fetchSupport, [])
+  const [meta, setMeta] = useState<SupportMetaResponse | null>(null)
+  const [ticketsPage, setTicketsPage] = useState<SupportTicketsPageResponse | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
-  const [tab, setTab] = useState<'tickets' | 'chat'>('tickets')
-  const [tickets, setTickets] = useState<SupportTicket[]>([])
-  const [chats] = useState<LiveChatSession[]>([])
-
-  const ticketList = tickets.length ? tickets : (data?.tickets ?? [])
-
+  const [queue, setQueue] = useState<'all' | 'mine' | 'unassigned'>('all')
   const [search, setSearch] = useState('')
-  const [categoryFilter, setCategoryFilter] = useState(ticketCategories[0])
-  const [statusFilter, setStatusFilter] = useState(ticketStatuses[0])
-  const [priorityFilter, setPriorityFilter] = useState(ticketPriorities[0])
-  const [kpiFilter, setKpiFilter] = useState<TicketCategory | null>(null)
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [priorityFilter, setPriorityFilter] = useState('all')
+  const [categoryFilter, setCategoryFilter] = useState('all')
+  const [datePreset, setDatePreset] = useState('all')
   const [page, setPage] = useState(1)
+  const epochRef = useRef(0)
 
-  const [selected, setSelected] = useState<SupportTicket | null>(null)
-  const [panelOpen, setPanelOpen] = useState(false)
-  const [closeConfirm, setCloseConfirm] = useState(false)
-  const [assignAgent, setAssignAgent] = useState('Unassigned')
-  const [reply, setReply] = useState('')
+  // Detail Drawer
+  const [detailOpen, setDetailOpen] = useState(false)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detail, setDetail] = useState<SupportTicketDetailResponse | null>(null)
+  const [replyBody, setReplyBody] = useState('')
+  const [isInternalNote, setIsInternalNote] = useState(false)
+  const [submittingReply, setSubmittingReply] = useState(false)
+  const [mutating, setMutating] = useState(false)
+  const [resolveOpen, setResolveOpen] = useState(false)
 
-  const [activeChat, setActiveChat] = useState<LiveChatSession | null>(null)
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return ticketList.filter((t) => {
-      const matchesSearch =
-        !q ||
-        t.id.toLowerCase().includes(q) ||
-        t.subject.toLowerCase().includes(q) ||
-        t.requester.toLowerCase().includes(q)
-
-      const matchesCategory =
-        (categoryFilter === 'All Categories' && !kpiFilter) ||
-        (kpiFilter ? t.category === kpiFilter : categoryFilter === 'All Categories' || t.category === categoryFilter)
-      const matchesStatus = statusFilter === 'All Status' || t.status === statusFilter
-      const matchesPriority = priorityFilter === 'All Priority' || t.priority === priorityFilter
-
-      return matchesSearch && matchesCategory && matchesStatus && matchesPriority
-    })
-  }, [ticketList, search, categoryFilter, statusFilter, priorityFilter, kpiFilter])
-
-  const paged = useMemo(() => paginate(filtered, page, PAGE_SIZE), [filtered, page])
-
-  const openTicket = (ticket: SupportTicket) => {
-    setSelected(ticket)
-    setAssignAgent(ticket.agent ?? 'Unassigned')
-    setReply('')
-    setPanelOpen(true)
-  }
-
-  const handleAssign = () => {
-    if (!selected || assignAgent === 'Unassigned') {
-      toast({ title: 'Select an agent', description: 'Choose a support agent to assign.', tone: 'warning' })
-      return
+  const loadQueue = useCallback(async () => {
+    const epoch = ++epochRef.current
+    setLoading(true)
+    setError(null)
+    try {
+      const [metaRes, listRes] = await Promise.all([
+        meta ? Promise.resolve(meta) : fetchSupportMeta(),
+        listSupportTickets({
+          page,
+          page_size: PAGE_SIZE,
+          queue,
+          status: statusFilter !== 'all' ? statusFilter : undefined,
+          priority: priorityFilter !== 'all' ? priorityFilter : undefined,
+          category: categoryFilter !== 'all' ? categoryFilter : undefined,
+          date_preset: datePreset !== 'all' ? datePreset : undefined,
+          search: search.trim() || undefined,
+        }),
+      ])
+      if (epoch === epochRef.current) {
+        if (!meta) setMeta(metaRes)
+        setTicketsPage(listRes)
+      }
+    } catch (err: unknown) {
+      if (epoch !== epochRef.current) return
+      const msg =
+        err && typeof err === 'object' && 'message' in err
+          ? String((err as { message: string }).message)
+          : 'Failed to load support tickets.'
+      setError(msg)
+    } finally {
+      if (epoch === epochRef.current) {
+        setLoading(false)
+      }
     }
-    const updated = ticketList.map((t) =>
-      t.id === selected.id
-        ? { ...t, agent: assignAgent, status: t.status === 'Open' ? 'In Progress' as TicketStatus : t.status }
-        : t,
-    )
-    setTickets(updated)
-    setSelected({ ...selected, agent: assignAgent, status: selected.status === 'Open' ? 'In Progress' : selected.status })
-    toast({ title: 'Agent assigned', description: `${assignAgent} is now handling ${selected.id}.` })
+  }, [meta, page, queue, statusFilter, priorityFilter, categoryFilter, datePreset, search])
+
+  useEffect(() => {
+    void loadQueue()
+  }, [loadQueue])
+
+  const openTicket = useCallback(
+    async (ticket: SupportTicketRecord) => {
+      setDetailOpen(true)
+      setDetailLoading(true)
+      setReplyBody('')
+      setIsInternalNote(false)
+      try {
+        const res = await fetchSupportTicketDetail(ticket.id)
+        setDetail(res)
+        if (ticket.unread_count > 0) {
+          await markSupportTicketRead(ticket.id)
+          void loadQueue()
+        }
+      } catch (err: unknown) {
+        const msg =
+          err && typeof err === 'object' && 'message' in err
+            ? String((err as { message: string }).message)
+            : 'Could not load ticket conversation.'
+        toast.error('Load failed', { description: msg })
+      } finally {
+        setDetailLoading(false)
+      }
+    },
+    [loadQueue],
+  )
+
+  const refreshDetail = async (ticketId: string) => {
+    const res = await fetchSupportTicketDetail(ticketId)
+    setDetail(res)
+    await loadQueue()
   }
 
-  const handleClose = () => {
-    if (!selected) return
-    const updated = ticketList.map((t) =>
-      t.id === selected.id ? { ...t, status: 'Closed' as TicketStatus } : t,
-    )
-    setTickets(updated)
-    setSelected({ ...selected, status: 'Closed' })
-    toast({ title: 'Ticket closed', description: `${selected.id} has been marked as closed.` })
-  }
-
-  const handleReply = () => {
-    if (!selected || !reply.trim()) return
-    const msg = {
-      id: `m-${Date.now()}`,
-      sender: assignAgent !== 'Unassigned' ? assignAgent : 'Support Agent',
-      role: 'agent' as const,
-      body: reply.trim(),
-      time: 'Just now',
+  const handleReply = async () => {
+    if (!detail || !replyBody.trim() || submittingReply) return
+    setSubmittingReply(true)
+    const idemKey =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `sup-${Date.now()}`
+    try {
+      await replySupportTicket(
+        detail.ticket.id,
+        { body: replyBody.trim(), is_internal: isInternalNote },
+        idemKey,
+      )
+      setReplyBody('')
+      toast.success(isInternalNote ? 'Internal note saved' : 'Reply sent')
+      await refreshDetail(detail.ticket.id)
+    } catch (err: unknown) {
+      const msg =
+        err && typeof err === 'object' && 'message' in err
+          ? String((err as { message: string }).message)
+          : 'Failed to send reply.'
+      toast.error('Reply failed', { description: msg })
+    } finally {
+      setSubmittingReply(false)
     }
-    const updatedTicket = { ...selected, messages: [...selected.messages, msg], updated: 'Just now' }
-    const updated = ticketList.map((t) => (t.id === selected.id ? updatedTicket : t))
-    setTickets(updated)
-    setSelected(updatedTicket)
-    setReply('')
-    toast({ title: 'Reply sent', description: 'Message added to the conversation.' })
   }
 
-  if (loading) return <SupportSkeleton />
-
-  if (error || !data) {
-    return (
-      <div className="cy-table-card">
-        <EmptyState
-          icon={<Headphones size={24} strokeWidth={1.75} />}
-          title="Unable to load support"
-          description={error ?? 'Could not fetch support queue.'}
-          action={<Button variant="primary" onClick={() => window.location.reload()}>Retry</Button>}
-        />
-      </div>
-    )
+  const handleAssign = async (agentId: string) => {
+    if (!detail || mutating) return
+    setMutating(true)
+    try {
+      await assignSupportTicket(detail.ticket.id, agentId === 'unassigned' ? null : agentId)
+      toast.success('Assignment updated')
+      await refreshDetail(detail.ticket.id)
+    } catch (err: unknown) {
+      const msg =
+        err && typeof err === 'object' && 'message' in err
+          ? String((err as { message: string }).message)
+          : 'Assignment failed.'
+      toast.error('Assignment failed', { description: msg })
+    } finally {
+      setMutating(false)
+    }
   }
 
-  const chatList = chats.length ? chats : data.chats
+  const handlePriorityChange = async (priority: string) => {
+    if (!detail || mutating) return
+    setMutating(true)
+    try {
+      await updateSupportTicketPriority(detail.ticket.id, priority)
+      toast.success('Priority updated')
+      await refreshDetail(detail.ticket.id)
+    } catch (err: unknown) {
+      const msg =
+        err && typeof err === 'object' && 'message' in err
+          ? String((err as { message: string }).message)
+          : 'Priority update failed.'
+      toast.error('Update failed', { description: msg })
+    } finally {
+      setMutating(false)
+    }
+  }
+
+  const handleTransitionStatus = async (newStatus: string, notes = '') => {
+    if (!detail || mutating) return
+    setMutating(true)
+    try {
+      await transitionSupportTicketStatus(detail.ticket.id, newStatus, notes)
+      toast.success(`Ticket marked ${newStatus.replace(/_/g, ' ')}`)
+      setResolveOpen(false)
+      await refreshDetail(detail.ticket.id)
+    } catch (err: unknown) {
+      const msg =
+        err && typeof err === 'object' && 'message' in err
+          ? String((err as { message: string }).message)
+          : 'Status update failed.'
+      toast.error('Transition failed', { description: msg })
+    } finally {
+      setMutating(false)
+    }
+  }
+
+  const columns: DataTableColumn<SupportTicketRecord>[] = useMemo(
+    () => [
+      {
+        key: 'ticket',
+        header: 'Ticket',
+        render: (r) => (
+          <div className="max-w-[260px]">
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono text-[11px] text-muted-foreground">{r.ticket_code}</span>
+              {r.unread_count > 0 ? <Badge variant="default">{r.unread_count} new</Badge> : null}
+            </div>
+            <p className="truncate text-xs font-medium text-foreground">{r.subject}</p>
+            <p className="truncate text-[11px] text-muted-foreground">
+              {r.requester_name} ({r.requester_role})
+            </p>
+          </div>
+        ),
+      },
+      {
+        key: 'category',
+        header: 'Category',
+        render: (r) => <Badge variant="outline">{r.category}</Badge>,
+      },
+      {
+        key: 'priority',
+        header: 'Priority',
+        render: (r) => (
+          <Badge
+            variant={r.priority === 'urgent' || r.priority === 'high' ? 'warning' : 'outline'}
+          >
+            {r.priority}
+          </Badge>
+        ),
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        render: (r) => (
+          <StatusBadge
+            status={r.status}
+            tone={
+              r.status === 'resolved' || r.status === 'closed'
+                ? 'completed'
+                : r.status === 'waiting_for_requester'
+                  ? 'warning'
+                  : 'info'
+            }
+          />
+        ),
+      },
+      {
+        key: 'assigned',
+        header: 'Assigned Agent',
+        render: (r) => (
+          <span className="text-xs text-foreground">
+            {r.assigned_to_name ?? <span className="text-muted-foreground">Unassigned</span>}
+          </span>
+        ),
+      },
+      {
+        key: 'updated',
+        header: 'Last Activity (IST)',
+        render: (r) => (
+          <span className="text-xs text-muted-foreground whitespace-nowrap">
+            {formatIst(r.last_message_at || r.created_at)}
+          </span>
+        ),
+      },
+      {
+        key: 'actions',
+        header: 'Actions',
+        align: 'right',
+        render: (r) => (
+          <Button variant="outline" size="sm" onClick={() => void openTicket(r)}>
+            <MessageSquare className="h-3.5 w-3.5" />
+            Open
+          </Button>
+        ),
+      },
+    ],
+    [openTicket],
+  )
+
+  const summary = ticketsPage?.summary
+  const canEdit = meta?.can_edit ?? false
 
   return (
-    <div className="support-page cy-page">
+    <div className="space-y-6">
       <PageHeader
         title={t('pages.support.title')}
         subtitle={t('pages.support.subtitle')}
         crumbs={[{ label: 'Operations' }, { label: 'Support' }]}
+        actions={
+          <Button variant="outline" size="sm" onClick={() => void loadQueue()} disabled={loading}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            Refresh
+          </Button>
+        }
       />
 
-      <div className="support-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'tickets'}
-          className={`support-tab ${tab === 'tickets' ? 'is-active' : ''}`}
-          onClick={() => setTab('tickets')}
-        >
-          <Ticket size={16} strokeWidth={1.75} />
-          Tickets
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'chat'}
-          className={`support-tab ${tab === 'chat' ? 'is-active' : ''}`}
-          onClick={() => setTab('chat')}
-        >
-          <MessageSquare size={16} strokeWidth={1.75} />
-          Live Chat
-          <span className="support-tab__badge">{chatList.filter((c) => c.status === 'Waiting').length}</span>
-        </button>
+      {/* Real Database Summary KPIs */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <Card>
+          <CardContent className="pt-4 text-xs">
+            <p className="text-muted-foreground">Total Tickets</p>
+            <p className="mt-1 font-mono text-lg font-semibold">{summary?.total ?? 0}</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-4 text-xs">
+            <p className="text-muted-foreground">Open / Reopened</p>
+            <p className="mt-1 font-mono text-lg font-semibold">{summary?.open_count ?? 0}</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-4 text-xs">
+            <p className="text-muted-foreground">In Progress / Waiting</p>
+            <p className="mt-1 font-mono text-lg font-semibold">
+              {(summary?.in_progress ?? 0) + (summary?.waiting ?? 0)}
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-4 text-xs">
+            <p className="text-muted-foreground">Unassigned</p>
+            <p className="mt-1 font-mono text-lg font-semibold">{summary?.unassigned ?? 0}</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-4 text-xs">
+            <p className="text-muted-foreground">Resolved / Closed</p>
+            <p className="mt-1 font-mono text-lg font-semibold">{summary?.resolved ?? 0}</p>
+          </CardContent>
+        </Card>
       </div>
 
-      {tab === 'tickets' ? (
-        <>
-          <div className="support-kpi-row" aria-label="Category overview">
-            {data.kpis.map((kpi) => (
-              <button
-                key={kpi.category}
-                type="button"
-                className={`support-kpi ${kpiFilter === kpi.category ? 'is-active' : ''}`}
-                onClick={() => {
-                  setKpiFilter(kpiFilter === kpi.category ? null : kpi.category)
-                  setPage(1)
-                }}
-              >
-                <span className="support-kpi__label">{kpi.category}</span>
-                <span className="support-kpi__count">{kpi.count}</span>
-                <span className={`support-kpi__trend ${kpi.trend >= 0 ? 'up' : 'down'}`}>
-                  {kpi.trend >= 0 ? '+' : ''}{kpi.trend}%
-                </span>
-              </button>
-            ))}
-          </div>
+      {/* Queue Tabs & Filters */}
+      <Tabs
+        value={queue}
+        onValueChange={(v) => {
+          setQueue(v as 'all' | 'mine' | 'unassigned')
+          setPage(1)
+        }}
+      >
+        <TabsList>
+          <TabsTrigger value="all">
+            <Ticket className="mr-1.5 h-3.5 w-3.5" />
+            All ({summary?.total ?? 0})
+          </TabsTrigger>
+          <TabsTrigger value="mine">
+            <UserPlus className="mr-1.5 h-3.5 w-3.5" />
+            My Assigned ({summary?.mine ?? 0})
+          </TabsTrigger>
+          <TabsTrigger value="unassigned">
+            <Clock className="mr-1.5 h-3.5 w-3.5" />
+            Unassigned ({summary?.unassigned ?? 0})
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
 
-          <div className="cy-page__toolbar">
-            <div className="cy-page__toolbar-left">
-              <SearchInput
-                value={search}
-                onChange={(v) => { setSearch(v); setPage(1) }}
-                placeholder="Search tickets, subjects, requesters…"
-                className="support-search"
-                aria-label="Search tickets"
-              />
-              <div className="cy-page__filters">
-                <span className="cy-page__filters-label">
-                  <Filter size={14} strokeWidth={1.75} aria-hidden /> Filters
+      <TableToolbar>
+        <SearchInput
+          value={search}
+          onChange={(v) => {
+            setSearch(v)
+            setPage(1)
+          }}
+          placeholder="Search ticket code, subject, phone…"
+          ariaLabel="Search support tickets"
+        />
+        <Select
+          value={statusFilter}
+          onValueChange={(v) => {
+            setStatusFilter(v)
+            setPage(1)
+          }}
+        >
+          <SelectTrigger className="w-[165px]" aria-label="Filter by status">
+            <SelectValue placeholder="Status" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Statuses</SelectItem>
+            {(meta?.statuses ?? []).map((s) => (
+              <SelectItem key={s.value} value={s.value}>
+                {s.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
+          value={priorityFilter}
+          onValueChange={(v) => {
+            setPriorityFilter(v)
+            setPage(1)
+          }}
+        >
+          <SelectTrigger className="w-[140px]" aria-label="Filter by priority">
+            <SelectValue placeholder="Priority" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Priorities</SelectItem>
+            {(meta?.priorities ?? []).map((p) => (
+              <SelectItem key={p.value} value={p.value}>
+                {p.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
+          value={categoryFilter}
+          onValueChange={(v) => {
+            setCategoryFilter(v)
+            setPage(1)
+          }}
+        >
+          <SelectTrigger className="w-[175px]" aria-label="Filter by category">
+            <SelectValue placeholder="Category" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Categories</SelectItem>
+            {(meta?.categories ?? []).map((c) => (
+              <SelectItem key={c.value} value={c.value}>
+                {c.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
+          value={datePreset}
+          onValueChange={(v) => {
+            setDatePreset(v)
+            setPage(1)
+          }}
+        >
+          <SelectTrigger className="w-[140px]" aria-label="Filter by date">
+            <SelectValue placeholder="Date" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Dates</SelectItem>
+            <SelectItem value="today">Today (IST)</SelectItem>
+            <SelectItem value="last_7_days">Last 7 Days</SelectItem>
+            <SelectItem value="last_30_days">Last 30 Days</SelectItem>
+          </SelectContent>
+        </Select>
+      </TableToolbar>
+
+      <DataTable
+        columns={columns}
+        data={ticketsPage?.results ?? []}
+        getRowKey={(r) => r.id}
+        loading={loading}
+        error={error}
+        onRetry={() => void loadQueue()}
+        emptyTitle="No support tickets found"
+        emptyDescription="Tickets created by customers, drivers, and fleet owners appear here."
+        pagination={{
+          page,
+          totalPages: Math.max(1, Math.ceil((ticketsPage?.count ?? 0) / PAGE_SIZE)),
+          total: ticketsPage?.count ?? 0,
+          pageSize: PAGE_SIZE,
+          onPageChange: setPage,
+        }}
+      />
+
+      {/* Ticket Detail & Conversation Drawer */}
+      <SidePanel
+        open={detailOpen}
+        onClose={() => setDetailOpen(false)}
+        title={detail ? `${detail.ticket.ticket_code} — ${detail.ticket.subject}` : 'Ticket Details'}
+        width={600}
+      >
+        {detailLoading && !detail ? (
+          <p className="text-xs text-muted-foreground">Loading ticket conversation…</p>
+        ) : detail ? (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-border p-3 text-xs space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-foreground">
+                  {detail.ticket.requester_name} ({detail.ticket.requester_phone}) ·{' '}
+                  {detail.ticket.requester_role}
                 </span>
-                <select className="cy-select" value={categoryFilter} onChange={(e) => { setCategoryFilter(e.target.value as typeof categoryFilter); setKpiFilter(null); setPage(1) }} aria-label="Filter by category">
-                  {ticketCategories.map((c) => <option key={c} value={c}>{c}</option>)}
-                </select>
-                <select className="cy-select" value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value as typeof statusFilter); setPage(1) }} aria-label="Filter by status">
-                  {ticketStatuses.map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
-                <select className="cy-select" value={priorityFilter} onChange={(e) => { setPriorityFilter(e.target.value as typeof priorityFilter); setPage(1) }} aria-label="Filter by priority">
-                  {ticketPriorities.map((p) => <option key={p} value={p}>{p}</option>)}
-                </select>
+                <StatusBadge status={detail.ticket.status} />
               </div>
+              <p className="text-muted-foreground">{detail.ticket.description}</p>
+              {detail.ticket.booking_ref ? (
+                <p className="font-mono text-[11px] text-primary">
+                  Booking: {detail.ticket.booking_ref}
+                </p>
+              ) : null}
             </div>
-          </div>
 
-          <div className="cy-page__meta">
-            <span>Showing <strong>{filtered.length}</strong> of {ticketList.length} tickets</span>
-          </div>
-
-          <div className="cy-table-card">
-            {filtered.length === 0 ? (
-              <EmptyState
-                icon={<Headphones size={24} strokeWidth={1.75} />}
-                title="No tickets found"
-                description="Try adjusting filters or category chips."
-                action={
-                  <Button variant="secondary" onClick={() => { setSearch(''); setCategoryFilter('All Categories'); setStatusFilter('All Status'); setPriorityFilter('All Priority'); setKpiFilter(null); setPage(1) }}>
-                    Clear filters
-                  </Button>
-                }
-              />
-            ) : (
-              <>
-                <div className="cy-table-wrap">
-                  <table className="cy-table support-table">
-                    <thead>
-                      <tr>
-                        <th>Ticket</th>
-                        <th>Category</th>
-                        <th>Requester</th>
-                        <th>Priority</th>
-                        <th>Status</th>
-                        <th>Agent</th>
-                        <th>Channel</th>
-                        <th>Updated</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {paged.items.map((ticket) => (
-                        <tr
-                          key={ticket.id}
-                          className="cy-table__row"
-                          onClick={() => openTicket(ticket)}
-                          tabIndex={0}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault()
-                              openTicket(ticket)
-                            }
-                          }}
-                        >
-                          <td>
-                            <div className="cy-table__primary">{ticket.subject}</div>
-                            <div className="cy-table__secondary">{ticket.id}</div>
-                          </td>
-                          <td><span className={`support-cat support-cat--${ticket.category.toLowerCase().replace(/\s+/g, '-')}`}>{ticket.category}</span></td>
-                          <td>
-                            <div className="cy-table__primary">{ticket.requester}</div>
-                            <div className="cy-table__secondary">{ticket.requesterEmail}</div>
-                          </td>
-                          <td><StatusPill status={ticket.priority} tone={ticket.priority as TicketPriority} /></td>
-                          <td><StatusPill status={ticket.status} tone={ticket.status as TicketStatus} /></td>
-                          <td>{ticket.agent ?? <span className="support-unassigned">Unassigned</span>}</td>
-                          <td>
-                            <span className={`support-channel support-channel--${ticket.channel.toLowerCase().replace(/\s+/g, '-')}`}>
-                              {ticket.channel === 'Live Chat' ? <MessageSquare size={12} strokeWidth={1.75} /> : <Ticket size={12} strokeWidth={1.75} />}
-                              {ticket.channel}
-                            </span>
-                          </td>
-                          <td className="cy-table__secondary">{ticket.updated}</td>
-                        </tr>
+            {canEdit ? (
+              <div className="grid gap-2 sm:grid-cols-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] text-muted-foreground">Assigned Agent</label>
+                  <Select
+                    value={detail.ticket.assigned_to_id ?? 'unassigned'}
+                    onValueChange={(v) => void handleAssign(v)}
+                    disabled={mutating}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="unassigned">Unassigned</SelectItem>
+                      {(meta?.agents ?? []).map((a) => (
+                        <SelectItem key={a.id} value={a.id}>
+                          {a.name} ({a.role})
+                        </SelectItem>
                       ))}
-                    </tbody>
-                  </table>
+                    </SelectContent>
+                  </Select>
                 </div>
-                <Pagination page={paged.page} totalPages={paged.totalPages} total={paged.total} pageSize={PAGE_SIZE} onPageChange={setPage} />
-              </>
-            )}
-          </div>
-        </>
-      ) : (
-        <div className="support-chat-layout">
-          <div className="support-chat-list">
-            {chatList.map((chat) => (
-              <button
-                key={chat.id}
-                type="button"
-                className={`support-chat-item ${activeChat?.id === chat.id ? 'is-active' : ''}`}
-                onClick={() => setActiveChat(chat)}
-              >
-                <div className="support-chat-item__top">
-                  <strong>{chat.customer}</strong>
-                  <StatusPill status={chat.status} tone={chat.status} />
+
+                <div className="space-y-1">
+                  <label className="text-[11px] text-muted-foreground">Priority</label>
+                  <Select
+                    value={detail.ticket.priority}
+                    onValueChange={(v) => void handlePriorityChange(v)}
+                    disabled={mutating}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(meta?.priorities ?? []).map((p) => (
+                        <SelectItem key={p.value} value={p.value}>
+                          {p.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
-                <p className="support-chat-item__preview">{chat.preview}</p>
-                <span className="support-chat-item__meta">
-                  {chat.status === 'Waiting' ? `Wait: ${chat.waitTime}` : chat.agent ?? '—'}
-                </span>
-              </button>
-            ))}
-          </div>
-          <div className="support-chat-panel">
-            {activeChat ? (
-              <>
-                <header className="support-chat-panel__header">
-                  <div>
-                    <h3>{activeChat.customer}</h3>
-                    <span>{activeChat.id}</span>
-                  </div>
-                  {activeChat.status === 'Waiting' ? (
-                    <Button variant="primary" size="sm" onClick={() => toast({ title: 'Chat accepted', description: `You joined ${activeChat.customer}'s chat.` })}>
-                      Accept Chat
+
+                <div className="flex items-end gap-1.5">
+                  {detail.ticket.status !== 'resolved' && detail.ticket.status !== 'closed' ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="w-full"
+                      disabled={mutating}
+                      onClick={() => setResolveOpen(true)}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Resolve
+                    </Button>
+                  ) : detail.ticket.status === 'resolved' ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="w-full"
+                      disabled={mutating}
+                      onClick={() =>
+                        void handleTransitionStatus('closed', detail.ticket.resolution_notes)
+                      }
+                    >
+                      Close Ticket
                     </Button>
                   ) : null}
-                </header>
-                <div className="support-thread">
-                  {activeChat.messages.map((msg) => (
-                    <div key={msg.id} className={`support-msg support-msg--${msg.role}`}>
-                      <div className="support-msg__bubble">
-                        <span className="support-msg__sender">{msg.sender}</span>
-                        <p>{msg.body}</p>
-                        <time>{msg.time}</time>
-                      </div>
-                    </div>
-                  ))}
                 </div>
-              </>
-            ) : (
-              <EmptyState
-                icon={<MessageSquare size={24} strokeWidth={1.75} />}
-                title="Select a chat"
-                description="Choose a live chat session from the list to view the conversation."
-              />
-            )}
-          </div>
-        </div>
-      )}
+              </div>
+            ) : null}
 
-      <SidePanel open={panelOpen} title={selected?.subject ?? 'Ticket'} onClose={() => setPanelOpen(false)} width={560}>
-        {selected ? (
-          <div className="support-detail">
-            <div className="support-detail__meta">
-              <StatusPill status={selected.status} tone={selected.status} />
-              <StatusPill status={selected.priority} tone={selected.priority} />
-              <span className="support-detail__id">{selected.id}</span>
-            </div>
-
-            <div className="support-detail__info">
-              <div><strong>Requester:</strong> {selected.requester}</div>
-              <div><strong>Category:</strong> {selected.category}</div>
-              <div><strong>Channel:</strong> {selected.channel}</div>
-              <div><strong>Created:</strong> {selected.created}</div>
-            </div>
-
-            <div className="support-detail__assign">
-              <label>
-                <UserPlus size={14} strokeWidth={1.75} aria-hidden />
-                Assign agent
-              </label>
-              <div className="support-detail__assign-row">
-                <select className="cy-select" value={assignAgent} onChange={(e) => setAssignAgent(e.target.value)} aria-label="Assign agent">
-                  {supportAgents.map((a) => <option key={a} value={a}>{a}</option>)}
-                </select>
-                <Button variant="secondary" size="sm" onClick={handleAssign}>Assign</Button>
+            {/* Persistent Conversation Thread */}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-foreground">Conversation History</p>
+              <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border border-border p-3">
+                {detail.messages.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No replies yet.</p>
+                ) : (
+                  detail.messages.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`rounded-md border px-3 py-2 text-xs ${
+                        m.is_internal
+                          ? 'border-amber-300 bg-amber-50/70 dark:bg-amber-950/30'
+                          : 'border-border bg-card'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-foreground">
+                          {m.sender_name} ({m.sender_role})
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {m.is_internal ? (
+                            <Badge variant="warning" className="gap-1">
+                              <Lock className="h-2.5 w-2.5" />
+                              Internal Note
+                            </Badge>
+                          ) : null}
+                          <span className="text-[10px] text-muted-foreground">
+                            {formatIst(m.created_at)}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="mt-1 whitespace-pre-wrap text-foreground">{m.body}</p>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
 
-            <div className="support-thread support-thread--panel">
-              {selected.messages.map((msg) => (
-                <div key={msg.id} className={`support-msg support-msg--${msg.role}`}>
-                  <div className="support-msg__bubble">
-                    <span className="support-msg__sender">{msg.sender}</span>
-                    <p>{msg.body}</p>
-                    <time>{msg.time}</time>
-                  </div>
+            {/* Reply / Internal Note Composer */}
+            {canEdit ? (
+              <div className="space-y-2 rounded-lg border border-border p-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-foreground">
+                    {isInternalNote ? 'Private Internal Note (Admins Only)' : 'Public Reply'}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={isInternalNote ? 'default' : 'outline'}
+                    onClick={() => setIsInternalNote((v) => !v)}
+                  >
+                    <Lock className="h-3 w-3" />
+                    {isInternalNote ? 'Internal Note' : 'Make Internal'}
+                  </Button>
                 </div>
-              ))}
-            </div>
-
-            {selected.status !== 'Closed' ? (
-              <div className="support-reply">
                 <textarea
-                  rows={2}
-                  value={reply}
-                  onChange={(e) => setReply(e.target.value)}
-                  placeholder="Type a reply…"
-                  aria-label="Reply message"
+                  rows={3}
+                  className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  value={replyBody}
+                  onChange={(e) => setReplyBody(e.target.value)}
+                  placeholder={
+                    isInternalNote
+                      ? 'Add a private note visible only to support staff…'
+                      : 'Write a reply to the requester…'
+                  }
                 />
-                <div className="support-reply__actions">
-                  <Button variant="primary" size="sm" onClick={handleReply}>
-                    <Send size={14} strokeWidth={1.75} />
-                    Send
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    onClick={() => void handleReply()}
+                    disabled={submittingReply || !replyBody.trim()}
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    {submittingReply ? 'Sending…' : isInternalNote ? 'Save Note' : 'Send Reply'}
                   </Button>
-                  <Button variant="secondary" size="sm" onClick={() => setCloseConfirm(true)}>
-                    <XCircle size={14} strokeWidth={1.75} />
-                    Close Ticket
-                  </Button>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Activity Timeline */}
+            {detail.activities.length > 0 ? (
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold text-foreground">Activity Timeline</p>
+                <div className="max-h-36 space-y-1 overflow-y-auto text-[11px] text-muted-foreground">
+                  {detail.activities.map((a) => (
+                    <div key={a.id} className="flex items-center justify-between border-b border-border/50 py-1">
+                      <span>
+                        <strong className="text-foreground">{a.actor_label}</strong> · {a.action}
+                        {a.new_value ? ` → ${a.new_value}` : ''}
+                      </span>
+                      <span>{formatIst(a.created_at)}</span>
+                    </div>
+                  ))}
                 </div>
               </div>
             ) : null}
@@ -452,14 +704,18 @@ export default function Support() {
         ) : null}
       </SidePanel>
 
+      {/* Resolve Ticket Dialog */}
       <ConfirmDialog
-        open={closeConfirm}
-        title="Close ticket?"
-        description={selected ? `This will mark ${selected.id} as closed. The customer will be notified.` : ''}
-        confirmLabel="Close Ticket"
-        tone="danger"
-        onConfirm={handleClose}
-        onClose={() => setCloseConfirm(false)}
+        open={resolveOpen}
+        onClose={() => setResolveOpen(false)}
+        title="Resolve Support Ticket"
+        description="Enter resolution notes (required) before marking this ticket resolved."
+        confirmLabel="Mark Resolved"
+        withReason
+        reasonLabel="Resolution Notes"
+        reasonPlaceholder="Summarize how this issue was resolved…"
+        loading={mutating}
+        onConfirm={(reason) => void handleTransitionStatus('resolved', reason ?? '')}
       />
     </div>
   )

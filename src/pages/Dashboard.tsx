@@ -1,322 +1,530 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Download, IndianRupee, Package, Radio, TimerOff, Truck } from 'lucide-react'
-import KpiCard from '../components/KpiCard'
-import DateRangeFilter from '../components/DateRangeFilter'
-import { PageHeader } from '../components/PageHeader'
-import { Button, Card, CardBody, CardHeader, EmptyState, Skeleton, StatusPill } from '../components/ui'
-import { PermissionBanner } from '../components/PermissionBanner'
-import { useToast } from '../components/Toast'
-import { useAuth } from '../context/AuthContext'
-import { useAsyncData } from '../hooks/useAsyncData'
-import { listBookings } from '../api/services/bookings'
-import { listVehicleCategories } from '../api/services/vehicleCategories'
-import { fetchDashboardSummary } from '../api/services/ops'
-import { fetchDashboardPortalStats, fetchActiveNowSummary } from '../api/services/adminData'
-import { isForbidden } from '../api/client'
-import { useAdminLanguage } from '../i18n/LanguageContext'
-import { formatInr, intlLocale } from '../i18n/formatLocale'
-import { customerVehicleLabel, pickCustomerAppVehicles } from '../lib/customerVehicles'
-import { downloadFullCarryooBackup } from '../lib/fullBackup'
 import {
-  formatRangeLabel,
-  isInRange,
-  percentChange,
-  previousComparableRange,
-  rangeForPreset,
-  sparklineBuckets,
-  type DateRange,
-} from '../lib/dateRange'
-import type { Booking } from '../api/types'
-import './Dashboard.css'
+  Activity,
+  Download,
+  IndianRupee,
+  MapPin,
+  Package,
+  Radio,
+  RefreshCw,
+  TimerOff,
+  Truck,
+  Users,
+  Wallet,
+} from 'lucide-react'
+import { toast } from 'sonner'
+import DateRangeFilter from '@/components/DateRangeFilter'
+import { PermissionBanner } from '@/components/PermissionBanner'
+import { StatCard } from '@/components/dashboard/StatCard'
+import { EmptyState, ErrorState } from '@/components/shared/EmptyState'
+import { DashboardSkeleton } from '@/components/shared/LoadingSkeleton'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { StatusBadge } from '@/components/shared/StatusBadge'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { getApiErrorMessage } from '@/api/client'
+import { useAuth } from '@/context/AuthContext'
+import {
+  dateRangeToAnalyticsParams,
+  fetchDashboardOverview,
+  type DashboardOverviewResponse,
+} from '@/api/services/analytics'
+import { useAdminLanguage } from '@/i18n/LanguageContext'
+import { intlLocale } from '@/i18n/formatLocale'
+import { formatINR } from '@/lib/utils'
+import { downloadFullCarryooBackup } from '@/lib/fullBackup'
+import { formatRangeLabel, rangeForPreset, type DateRange } from '@/lib/dateRange'
 
-const ACTIVE_STATES = new Set(['searching', 'assigned', 'in_transit', 'picked_up', 'driver_arriving'])
-const MISSED_STATES = new Set(['failed', 'no_driver_found'])
-
-function isMissedBooking(state: string) {
-  const normalized = state.toLowerCase()
-  return MISSED_STATES.has(normalized) || normalized.includes('no_driver')
-}
-
-async function fetchDashboardLive() {
-  const [adminResult, portalOverview, liveTracking, bookings, categories] = await Promise.all([
-    fetchDashboardSummary()
-      .then((adminSummary) => ({ adminSummary }))
-      .catch((e) => {
-        if (!isForbidden(e)) throw e
-        return { adminSummary: null }
-      }),
-    fetchDashboardPortalStats(),
-    fetchActiveNowSummary().catch(() => null),
-    listBookings({ page_size: 200 }),
-    listVehicleCategories(),
-  ])
-
-  return {
-    adminSummary: adminResult.adminSummary,
-    portalOverview,
-    liveTracking,
-    bookings,
-    categories,
+function formatIstRefreshed(iso: string | undefined): string {
+  if (!iso) return '—'
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).format(new Date(iso))
+  } catch {
+    return iso
   }
-}
-
-function bookingTime(booking: Booking) {
-  return new Date(booking.created_at).getTime()
-}
-
-function bookingFare(booking: Booking) {
-  return Number.parseFloat(booking.final_fare ?? booking.estimated_fare ?? '0') || 0
-}
-
-function summarizeBookings(bookings: Booking[]) {
-  const completed = bookings.filter((b) => b.state === 'completed')
-  const cancelled = bookings.filter((b) => b.state.includes('cancel'))
-  const missed = bookings.filter((b) => isMissedBooking(b.state))
-  const active = bookings.filter((b) => ACTIVE_STATES.has(b.state))
-  const revenue = bookings.reduce((sum, booking) => sum + bookingFare(booking), 0)
-  return {
-    total: bookings.length,
-    active: active.length,
-    completed: completed.length,
-    cancelled: cancelled.length,
-    missed: missed.length,
-    revenue,
-  }
-}
-
-function formatState(state: string) {
-  if (isMissedBooking(state)) return 'Missed'
-  return state.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 }
 
 export default function Dashboard() {
-  const { isAdmin } = useAuth()
-  const { toast } = useToast()
+  const { user, assignedCities, isAdmin, hasPermission } = useAuth()
+  const isCityManager = user?.role === 'city_manager'
+  const canExportBackup = hasPermission('reports.export')
   const { t, locale } = useAdminLanguage()
-  const { data, loading, error, refetch } = useAsyncData(fetchDashboardLive, [])
-  const [range, setRange] = useState<DateRange>(() => rangeForPreset('today'))
-  const [downloading, setDownloading] = useState(false)
-  const rangeLabel = formatRangeLabel(range, intlLocale(locale))
-  const money = (n: number) => formatInr(n, locale)
+  const [range, setRange] = useState<DateRange>(() => rangeForPreset('monthly'))
+  const [selectedCity, setSelectedCity] = useState<string>('__all__')
+  const [data, setData] = useState<DashboardOverviewResponse | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [downloadingBackup, setDownloadingBackup] = useState(false)
+  const requestEpochRef = useRef(0)
+
+  const loadOverview = useCallback(async (selectedRange: DateRange, cityFilter: string) => {
+    const epoch = ++requestEpochRef.current
+    setLoading(true)
+    setError(null)
+    try {
+      const params = dateRangeToAnalyticsParams(selectedRange)
+      if (cityFilter !== '__all__') {
+        params.city = cityFilter
+      }
+      const res = await fetchDashboardOverview(params)
+      if (epoch === requestEpochRef.current) {
+        setData(res)
+      }
+    } catch (err: unknown) {
+      if (epoch !== requestEpochRef.current) return
+      setError(getApiErrorMessage(err))
+    } finally {
+      if (epoch === requestEpochRef.current) {
+        setLoading(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadOverview(range, selectedCity)
+  }, [range, selectedCity, loadOverview])
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      void loadOverview(range, selectedCity)
+    }, 60_000)
+    return () => window.clearInterval(id)
+  }, [range, selectedCity, loadOverview])
 
   const handleDownloadAll = async () => {
-    setDownloading(true)
+    if (downloadingBackup) return
+    setDownloadingBackup(true)
+    const toastId = toast.loading('Preparing backup…')
     try {
-      const counts = await downloadFullCarryooBackup()
-      toast({
-        title: 'Backup downloaded',
-        description: `${counts.drivers} drivers, ${counts.customers} customers, ${counts.bookings} bookings, ${counts.complaints} complaints.`,
+      const result = await downloadFullCarryooBackup()
+      toast.success('Backup downloaded', {
+        id: toastId,
+        description: `${result.bookings} bookings, ${result.drivers} drivers, ${result.customers} customers`,
       })
-    } catch (err) {
-      toast({
-        title: 'Download failed',
-        description: err instanceof Error ? err.message : 'Could not prepare the full CSV backup.',
-        tone: 'error',
+    } catch (err: unknown) {
+      toast.error('Backup failed', {
+        id: toastId,
+        description: getApiErrorMessage(err),
       })
     } finally {
-      setDownloading(false)
+      setDownloadingBackup(false)
     }
   }
 
-  const periodStats = useMemo(() => {
-    if (!data) return null
-    const inPeriod = data.bookings.filter((booking) => isInRange(booking.created_at, range))
-    const previous = previousComparableRange(range)
-    const inPrevious = data.bookings.filter((booking) =>
-      isInRange(booking.created_at, { ...range, from: previous.from, to: previous.to }),
-    )
-    const current = summarizeBookings(inPeriod)
-    const prior = summarizeBookings(inPrevious)
-    const recentBookings = [...inPeriod]
-      .sort((a, b) => bookingTime(b) - bookingTime(a))
-      .slice(0, 8)
-
-    return {
-      current,
-      growth: {
-        total: percentChange(current.total, prior.total),
-        active: percentChange(current.active, prior.active),
-        completed: percentChange(current.completed, prior.completed),
-        cancelled: percentChange(current.cancelled, prior.cancelled),
-        missed: percentChange(current.missed, prior.missed),
-        revenue: percentChange(current.revenue, prior.revenue),
-      },
-      sparks: {
-        total: sparklineBuckets(inPeriod, range, bookingTime),
-        active: sparklineBuckets(
-          inPeriod.filter((b) => ACTIVE_STATES.has(b.state)),
-          range,
-          bookingTime,
-        ),
-        completed: sparklineBuckets(
-          inPeriod.filter((b) => b.state === 'completed'),
-          range,
-          bookingTime,
-        ),
-        cancelled: sparklineBuckets(
-          inPeriod.filter((b) => b.state.includes('cancel')),
-          range,
-          bookingTime,
-        ),
-        missed: sparklineBuckets(
-          inPeriod.filter((b) => isMissedBooking(b.state)),
-          range,
-          bookingTime,
-        ),
-        revenue: sparklineBuckets(inPeriod, range, bookingTime, bookingFare),
-      },
-      recentBookings,
-    }
-  }, [data, range])
+  const rangeLabel = formatRangeLabel(range, intlLocale(locale))
 
   if (loading && !data) {
     return (
-      <div className="dash cy-page" aria-busy="true">
+      <div className="space-y-6">
         <PageHeader
           title={t('pages.dashboard.title')}
-          subtitle={t('pages.dashboard.loadingSubtitle')}
-          crumbs={[{ label: t('dashboard') }]}
+          subtitle={t('pages.dashboard.subtitle')}
+          crumbs={[{ label: 'Overview' }, { label: 'Dashboard' }]}
         />
-        <DateRangeFilter value={range} onChange={setRange} />
-        <div className="cy-skeleton-grid cy-skeleton-grid--kpis">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} variant="card" />
-          ))}
-        </div>
+        <DashboardSkeleton />
       </div>
     )
   }
 
-  if (error || !data || !periodStats) {
+  if (error && !data) {
     return (
-      <EmptyState
-        title={t('pages.dashboard.unavailable')}
-        description={error ?? t('pages.dashboard.loadFailed')}
-        action={<Button variant="primary" onClick={refetch}>{t('ui.retry')}</Button>}
+      <ErrorState
+        title="Unable to load dashboard"
+        description={error}
+        action={<Button onClick={() => void loadOverview(range, selectedCity)}>Retry</Button>}
       />
     )
   }
 
-  const { current, growth, sparks, recentBookings } = periodStats
-  const customerVehicles = pickCustomerAppVehicles(data.categories)
-  const vehicleTypes = customerVehicles.length
+  const bookings = data?.bookings
+  const customers = data?.customers
+  const drivers = data?.drivers
+  const fleet = data?.fleet
+  const financials = data?.financials
+  const financialsAuthorized = Boolean(data?.meta.financials_authorized && financials)
+  const authorizedCities = data?.meta.authorized_cities ?? assignedCities
 
   return (
-    <div className="dash cy-page">
+    <div className="space-y-6">
       <PageHeader
         title={t('pages.dashboard.title')}
-        subtitle={t('pages.dashboard.subtitle', { range: rangeLabel })}
-        crumbs={[{ label: t('dashboard') }]}
+        subtitle={
+          isCityManager && authorizedCities.length > 0
+            ? `${rangeLabel} · Scope: ${selectedCity !== '__all__' ? selectedCity : authorizedCities.join(', ')} · Refreshed ${formatIstRefreshed(data?.meta.refreshed_at)} IST`
+            : `${rangeLabel} · Refreshed ${formatIstRefreshed(data?.meta.refreshed_at)} IST`
+        }
+        crumbs={[{ label: 'Overview' }, { label: 'Dashboard' }]}
         actions={
-          <>
-            <Button variant="primary" onClick={handleDownloadAll} disabled={downloading}>
-              <Download size={16} strokeWidth={1.75} />
-              {downloading ? t('pages.dashboard.preparing') : t('pages.dashboard.downloadAll')}
+          <div className="flex flex-wrap items-center gap-2">
+            {isCityManager && authorizedCities.length > 0 ? (
+              <Select value={selectedCity} onValueChange={setSelectedCity}>
+                <SelectTrigger className="w-[175px]" aria-label="Filter by assigned city">
+                  <MapPin className="mr-1.5 h-3.5 w-3.5 text-primary" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {authorizedCities.length > 1 ? (
+                    <SelectItem value="__all__">All assigned ({authorizedCities.length})</SelectItem>
+                  ) : null}
+                  {authorizedCities.map((c) => (
+                    <SelectItem key={c} value={c}>
+                      {c}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null}
+            <DateRangeFilter value={range} onChange={setRange} />
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void loadOverview(range, selectedCity)}
+              disabled={loading}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh
             </Button>
-            <Link to="/orders" className="cy-btn cy-btn--secondary">
-              {t('pages.dashboard.viewOrders')}
-            </Link>
-          </>
+            {canExportBackup ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void handleDownloadAll()}
+                disabled={downloadingBackup}
+              >
+                <Download className="h-3.5 w-3.5" />
+                {downloadingBackup ? 'Downloading…' : 'Download Backup'}
+              </Button>
+            ) : null}
+          </div>
         }
       />
 
-      <DateRangeFilter value={range} onChange={setRange} />
-
       {!isAdmin ? (
-        <PermissionBanner message={t('pages.dashboard.permission')} />
+        <PermissionBanner message="Your role has restricted read access to dashboard metrics." />
       ) : null}
 
-      {data.adminSummary ? (
-        <p className="dash-live-note">{t('pages.dashboard.liveNote')}</p>
-      ) : null}
-
-      <div className="cy-kpi-grid dash-kpi-grid">
-        <KpiCard title={t('pages.dashboard.totalBookings')} value={String(current.total)} growth={growth.total} icon={Package} sparkline={sparks.total} />
-        <KpiCard
-          title={t('pages.dashboard.activeNow')}
-          value={String(data.liveTracking?.onlineCount ?? current.active)}
-          growth={growth.active}
-          icon={Radio}
-          sparkline={sparks.active}
-          accent="#0ea5e9"
-          href="/live-tracking?filter=active"
-          live
+      {/* Primary Operational & Financial KPIs */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <StatCard
+          title="Bookings (Period)"
+          value={(bookings?.period_total ?? 0).toLocaleString('en-IN')}
+          growth={bookings?.growth_pct ?? undefined}
+          icon={Package}
+          href="/orders"
         />
-        <KpiCard title={t('pages.dashboard.orderCompleted')} value={String(current.completed)} growth={growth.completed} icon={Package} sparkline={sparks.completed} accent="#22c55e" />
-        <KpiCard title={t('pages.dashboard.estRevenue')} value={money(Math.round(current.revenue))} growth={growth.revenue} icon={IndianRupee} sparkline={sparks.revenue} accent="#8b5cf6" />
-        <KpiCard title={t('pages.dashboard.vehicleTypes')} value={String(vehicleTypes)} growth={0} icon={Truck} sparkline={sparks.total} />
-        <KpiCard title={t('pages.dashboard.orderCancelled')} value={String(current.cancelled)} growth={growth.cancelled} icon={Package} sparkline={sparks.cancelled} accent="#ef4444" />
-        <KpiCard
-          title={t('pages.dashboard.orderMissed')}
-          value={String(current.missed)}
-          growth={growth.missed}
+        <StatCard
+          title="Completed Trips"
+          value={(bookings?.completed ?? 0).toLocaleString('en-IN')}
+          growth={bookings?.completed_growth_pct ?? undefined}
+          icon={Truck}
+          accent="#10b981"
+          href="/orders"
+        />
+        <StatCard
+          title="Cancelled / Failed"
+          value={`${bookings?.cancelled ?? 0} / ${bookings?.failed ?? 0}`}
           icon={TimerOff}
-          sparkline={sparks.missed}
-          accent="#f97316"
-          href="/orders?status=failed"
+          accent="#ef4444"
+          href="/orders"
+        />
+        <StatCard
+          title="Online Drivers (Fresh)"
+          value={(drivers?.online ?? 0).toLocaleString('en-IN')}
+          icon={Radio}
+          accent="#0ea5e9"
+          live
+          href="/live-tracking"
+        />
+        <StatCard
+          title={financialsAuthorized ? 'Gross Completed Value' : 'Active Customers'}
+          value={
+            financialsAuthorized && financials
+              ? formatINR(Number(financials.gross_completed_booking_value))
+              : (customers?.active_in_period ?? 0).toLocaleString('en-IN')
+          }
+          growth={
+            financialsAuthorized && financials
+              ? financials.gross_revenue_growth_pct ?? undefined
+              : customers?.growth_pct ?? undefined
+          }
+          icon={financialsAuthorized ? IndianRupee : Users}
+          accent="#6366f1"
+          href={financialsAuthorized ? '/payments' : '/customers'}
         />
       </div>
 
-      <div className="dash-two-col">
+      {/* Operational Breakdown Cards */}
+      <div className="grid gap-4 lg:grid-cols-3">
         <Card>
-          <CardHeader title={t('pages.dashboard.recentBookings')} subtitle={t('pages.dashboard.recentSubtitle', { range: rangeLabel })} />
-          <CardBody>
-            {recentBookings.length === 0 ? (
-              <EmptyState title={t('pages.dashboard.noBookings')} description={t('pages.dashboard.noBookingsBody')} />
-            ) : (
-              <div className="cy-table-wrap">
-                <table className="cy-table">
-                  <thead>
-                    <tr>
-                      <th>{t('pages.dashboard.customer')}</th>
-                      <th>{t('pages.dashboard.route')}</th>
-                      <th>{t('pages.dashboard.fare')}</th>
-                      <th>{t('pages.dashboard.status')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {recentBookings.map((b) => (
-                      <tr key={b.id}>
-                        <td>{b.customer_phone ?? '—'}</td>
-                        <td>
-                          <div className="cy-table__secondary">{b.pickup_address_text.slice(0, 36)}…</div>
-                        </td>
-                        <td className="cy-table__mono">{b.estimated_fare ? money(Number.parseFloat(b.estimated_fare)) : '—'}</td>
-                        <td><StatusPill status={formatState(b.state)} tone={isMissedBooking(b.state) ? 'failed' : b.state} /></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </CardBody>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <Activity className="h-4 w-4 text-primary" />
+              Booking Lifecycle (Lifetime vs Period)
+            </CardTitle>
+            <CardDescription>
+              Completion {bookings?.completion_rate_pct ?? 0}% · Cancellation{' '}
+              {bookings?.cancellation_rate_pct ?? 0}%
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid grid-cols-2 gap-2 text-xs">
+            <div className="rounded-lg border border-border p-2.5">
+              <p className="text-muted-foreground">Today (IST)</p>
+              <p className="font-mono text-sm font-semibold">{bookings?.today_bookings ?? 0}</p>
+            </div>
+            <div className="rounded-lg border border-border p-2.5">
+              <p className="text-muted-foreground">Lifetime Total</p>
+              <p className="font-mono text-sm font-semibold">{bookings?.lifetime_total ?? 0}</p>
+            </div>
+            <div className="rounded-lg border border-border p-2.5">
+              <p className="text-muted-foreground">Ongoing (Live)</p>
+              <p className="font-mono text-sm font-semibold">{bookings?.lifetime_ongoing ?? 0}</p>
+            </div>
+            <div className="rounded-lg border border-border p-2.5">
+              <p className="text-muted-foreground">Searching Driver</p>
+              <p className="font-mono text-sm font-semibold">{bookings?.lifetime_searching ?? 0}</p>
+            </div>
+          </CardContent>
         </Card>
 
         <Card>
-          <CardHeader title={t('pages.dashboard.vehicleTypesCard')} subtitle={t('pages.dashboard.vehicleTypesSub')} />
-          <CardBody>
-            <ul className="dash-vehicle-list">
-              {customerVehicles.map((c) => (
-                <li key={c.id}>
-                  <span>{customerVehicleLabel(c.name)}</span>
-                  <span className="cy-table__mono">
-                    {money(Number.parseFloat(c.base_fare))}
-                    {c.base_fare_km && Number.parseFloat(c.base_fare_km) > 0
-                      ? ` / ${Number.parseFloat(c.base_fare_km)} km`
-                      : ''}
-                    {' + '}
-                    {money(Number.parseFloat(c.per_km_rate))}/km
-                  </span>
-                  <StatusPill status={c.active ? 'Active' : 'Off'} tone={c.active ? 'active' : 'inactive'} />
-                </li>
-              ))}
-            </ul>
-            <div className="dash-card-actions">
-              <Link to="/vehicles" className="cy-btn cy-btn--secondary">{t('pages.dashboard.manageTypes')}</Link>
-              <Link to="/pricing" className="cy-btn cy-btn--ghost">{t('pages.dashboard.editPricing')}</Link>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <Users className="h-4 w-4 text-primary" />
+              Customers &amp; Drivers
+            </CardTitle>
+            <CardDescription>
+              Location freshness window: {data?.meta.activity_window_minutes ?? 15}m
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid grid-cols-2 gap-2 text-xs">
+            <div className="rounded-lg border border-border p-2.5">
+              <p className="text-muted-foreground">Customers (Reg / Active)</p>
+              <p className="font-mono text-sm font-semibold">
+                {customers?.total_registered ?? 0} / {customers?.active_in_period ?? 0}
+              </p>
             </div>
-          </CardBody>
+            <div className="rounded-lg border border-border p-2.5">
+              <p className="text-muted-foreground">Returning Customers</p>
+              <p className="font-mono text-sm font-semibold">{customers?.returning_in_period ?? 0}</p>
+            </div>
+            <div className="rounded-lg border border-border p-2.5">
+              <p className="text-muted-foreground">Drivers (Appr / Pend)</p>
+              <p className="font-mono text-sm font-semibold">
+                {drivers?.approved ?? 0} / {drivers?.pending_verification ?? 0}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border p-2.5">
+              <p className="text-muted-foreground">Busy / Blocked Drivers</p>
+              <p className="font-mono text-sm font-semibold">
+                {drivers?.busy ?? 0} / {drivers?.blocked ?? 0}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <Truck className="h-4 w-4 text-primary" />
+              Fleet &amp; Vehicles
+            </CardTitle>
+            <CardDescription>
+              {fleet?.active_owners ?? 0} active of {fleet?.total_owners ?? 0} fleet owners
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid grid-cols-2 gap-2 text-xs">
+            <div className="rounded-lg border border-border p-2.5">
+              <p className="text-muted-foreground">Registered Vehicles</p>
+              <p className="font-mono text-sm font-semibold">{fleet?.registered_vehicles ?? 0}</p>
+            </div>
+            <div className="rounded-lg border border-border p-2.5">
+              <p className="text-muted-foreground">Active / Maint.</p>
+              <p className="font-mono text-sm font-semibold">
+                {fleet?.active_vehicles ?? 0} / {fleet?.maintenance_vehicles ?? 0}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border p-2.5">
+              <p className="text-muted-foreground">Assigned / Unassigned</p>
+              <p className="font-mono text-sm font-semibold">
+                {fleet?.assigned_vehicles ?? 0} / {fleet?.unassigned_vehicles ?? 0}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border p-2.5">
+              <p className="text-muted-foreground">Active Categories</p>
+              <p className="font-mono text-sm font-semibold">{fleet?.vehicle_types_active ?? 0}</p>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Financial Summary (Permission-Gated) */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <Wallet className="h-4 w-4 text-primary" />
+            Financial Summary ({data?.meta.start_date} to {data?.meta.end_date} IST)
+          </CardTitle>
+          <CardDescription>
+            {financialsAuthorized
+              ? 'Aligned with Phase 2 reporting: COD-to-online deduplicated, wallet top-ups separated.'
+              : 'Restricted: financial figures are hidden for your role.'}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {financialsAuthorized && financials ? (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="rounded-lg border border-border p-3 text-xs">
+                <p className="text-muted-foreground">Gross Completed Value</p>
+                <p className="mt-1 font-mono text-sm font-semibold">
+                  {formatINR(Number(financials.gross_completed_booking_value))}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border p-3 text-xs">
+                <p className="text-muted-foreground">Confirmed Online + Cash</p>
+                <p className="mt-1 font-mono text-sm font-semibold">
+                  {formatINR(
+                    Number(financials.confirmed_customer_payments) +
+                      Number(financials.confirmed_cash_collections),
+                  )}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border p-3 text-xs">
+                <p className="text-muted-foreground">Refunds / Net Collections</p>
+                <p className="mt-1 font-mono text-sm font-semibold">
+                  {formatINR(Number(financials.processed_refunds))} /{' '}
+                  {formatINR(Number(financials.net_collections))}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border p-3 text-xs">
+                <p className="text-muted-foreground">Platform Commission / Driver</p>
+                <p className="mt-1 font-mono text-sm font-semibold">
+                  {formatINR(Number(financials.platform_commission))} /{' '}
+                  {formatINR(Number(financials.driver_earnings))}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border p-3 text-xs">
+                <p className="text-muted-foreground">Wallet Top-ups / Payouts</p>
+                <p className="mt-1 font-mono text-sm font-semibold">
+                  {formatINR(Number(financials.wallet_topups))} /{' '}
+                  {formatINR(Number(financials.processed_payouts))}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Financial metrics require payments or wallet view permissions.
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Vehicle Category Distribution & Recent Bookings */}
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Vehicle Category Demand</CardTitle>
+            <CardDescription>Server-aggregated trips in selected period</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {(fleet?.category_distribution ?? []).length === 0 ? (
+              <p className="text-xs text-muted-foreground">No trips recorded in this period.</p>
+            ) : (
+              fleet?.category_distribution.map((cat) => (
+                <div
+                  key={cat.vehicle_category_id}
+                  className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-xs"
+                >
+                  <div>
+                    <p className="font-medium text-foreground">{cat.name}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {cat.completed_trips} completed of {cat.total_trips}
+                    </p>
+                  </div>
+                  {cat.growth_pct !== null ? (
+                    <Badge variant={cat.growth_pct >= 0 ? 'info' : 'outline'}>
+                      {cat.growth_pct >= 0 ? `+${cat.growth_pct}%` : `${cat.growth_pct}%`}
+                    </Badge>
+                  ) : null}
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="lg:col-span-2">
+          <CardHeader className="flex flex-row items-center justify-between">
+            <div>
+              <CardTitle className="text-sm">Recent Bookings</CardTitle>
+              <CardDescription>Latest bookings from database</CardDescription>
+            </div>
+            <Link to="/orders" className="text-xs font-medium text-primary hover:underline">
+              View all
+            </Link>
+          </CardHeader>
+          <CardContent>
+            {(data?.recent_bookings ?? []).length === 0 ? (
+              <EmptyState title="No bookings yet" description="Bookings will appear here." />
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Ref</TableHead>
+                    <TableHead>Customer</TableHead>
+                    <TableHead>Category</TableHead>
+                    <TableHead>State</TableHead>
+                    {financialsAuthorized ? <TableHead className="text-right">Fare</TableHead> : null}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {data?.recent_bookings.map((b) => (
+                    <TableRow key={b.id}>
+                      <TableCell className="font-mono text-xs">{b.ref}</TableCell>
+                      <TableCell className="text-xs">{b.customer_name}</TableCell>
+                      <TableCell className="text-xs">{b.vehicle_category}</TableCell>
+                      <TableCell>
+                        <StatusBadge status={b.state} />
+                      </TableCell>
+                      {financialsAuthorized ? (
+                        <TableCell className="text-right font-mono text-xs">
+                          {b.fare ? formatINR(Number(b.fare)) : '—'}
+                        </TableCell>
+                      ) : null}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
         </Card>
       </div>
     </div>

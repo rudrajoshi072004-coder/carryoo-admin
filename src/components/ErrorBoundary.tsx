@@ -1,5 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 
+import { reportAdminException } from '@/lib/monitoring'
+
 interface Props {
   children: ReactNode
 }
@@ -19,8 +21,8 @@ export class ErrorBoundary extends Component<Props, State> {
     return { hasError: true, error }
   }
 
-  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('[Admin ErrorBoundary caught error]:', error, errorInfo)
+  componentDidCatch(error: Error, _errorInfo: ErrorInfo) {
+    reportAdminException(error, "admin-error-boundary")
   }
 
   handleReload = () => {

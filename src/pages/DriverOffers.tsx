@@ -29,7 +29,7 @@ import {
   StatusPill,
 } from '../components/ui'
 import { PermissionBanner } from '../components/PermissionBanner'
-import { useToast } from '../components/Toast'
+import { notify as toast } from '@/lib/notify'
 import { useAuth } from '../context/AuthContext'
 import { useAsyncData } from '../hooks/useAsyncData'
 import { getApiErrorMessage } from '../api/client'
@@ -89,11 +89,15 @@ const emptyForm: DriverOfferInput = {
   vehicle_categories: [],
   active: true,
   priority: 10,
+  incentive_type: 'zero_commission',
+  reward_amount: '0.00',
+  earnings_target: '',
+  funding_budget: '',
 }
 
 export default function DriverOffers() {
-  const { isAdmin } = useAuth()
-  const { toast } = useToast()
+  const { hasPermission } = useAuth()
+  const isAdmin = hasPermission('offers.edit')
 
   const { data: offers, loading, error, refetch, setData } = useAsyncData(listDriverOffers, [])
   const { data: vehicleCategories } = useAsyncData(listVehicleCategories, [])
@@ -158,6 +162,10 @@ export default function DriverOffers() {
       vehicle_categories: offer.vehicle_categories || [],
       active: offer.active,
       priority: offer.priority ?? 10,
+      incentive_type: offer.incentive_type || 'commission_waiver',
+      reward_amount: offer.reward_amount || '0.00',
+      earnings_target: offer.earnings_target || '',
+      funding_budget: offer.funding_budget || '',
     })
     setBannerFile(null)
     setBannerPreview(offer.banner_url)
@@ -251,6 +259,8 @@ export default function DriverOffers() {
       active: Boolean(form.active),
       priority: Number(form.priority ?? 10),
     }
+    if (!payload.earnings_target) delete payload.earnings_target
+    if (!payload.funding_budget) delete payload.funding_budget
 
     setSaving(true)
     try {
@@ -367,7 +377,7 @@ export default function DriverOffers() {
     <div className="driver-offers-page cy-page">
       <PageHeader
         title="Driver Offers & Promotions"
-        subtitle="Configure 0% commission onboarding promotions, free rides campaigns, and image banners displayed in the driver mobile app."
+        subtitle="Configure campaigns here. Automated reward payment stays off until incentive execution is enabled, so these rows are not live redeemable offers."
         crumbs={[{ label: 'Operations' }, { label: 'Driver Offers' }]}
         actions={
           <Button variant="primary" onClick={openCreate} disabled={!isAdmin}>
@@ -615,6 +625,51 @@ export default function DriverOffers() {
               onChange={(e) => setForm({ ...form, description: e.target.value })}
               placeholder="e.g. Keep 100% of your earnings on your first 3 completed rides."
               className="driver-offer-textarea"
+            />
+          </label>
+
+          <label className="driver-offer-field">
+            <span className="driver-offer-field__label">Incentive type</span>
+            <select
+              value={form.incentive_type || 'commission_waiver'}
+              onChange={(e) => setForm({ ...form, incentive_type: e.target.value })}
+              className="driver-offer-input"
+            >
+              <option value="zero_commission">Zero commission</option>
+              <option value="reduced_commission">Reduced commission</option>
+              <option value="trip_completion">Trip completion reward</option>
+              <option value="earnings_target">Earnings target reward</option>
+              <option value="commission_waiver">Existing commission waiver</option>
+            </select>
+          </label>
+          <div className="driver-offer-form__grid-2">
+            <label className="driver-offer-field">
+              <span className="driver-offer-field__label">Reward amount</span>
+              <input
+                value={form.reward_amount || ''}
+                onChange={(e) => setForm({ ...form, reward_amount: e.target.value })}
+                className="driver-offer-input"
+              />
+            </label>
+            <label className="driver-offer-field">
+              <span className="driver-offer-field__label">Earnings target</span>
+              <input
+                value={form.earnings_target || ''}
+                onChange={(e) => setForm({ ...form, earnings_target: e.target.value })}
+                className="driver-offer-input"
+              />
+            </label>
+          </div>
+
+          <label className="driver-offer-field">
+            Campaign funding budget (INR)
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={form.funding_budget || ''}
+              onChange={(e) => setForm({ ...form, funding_budget: e.target.value })}
+              className="driver-offer-input"
             />
           </label>
 

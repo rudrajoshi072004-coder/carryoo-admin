@@ -1,32 +1,32 @@
 import { useMemo, useState } from 'react'
+import { Download, Eye } from 'lucide-react'
+import { toast } from 'sonner'
+import { SidePanel } from '@/components/ConfirmDialog'
+import { DataTable, type DataTableColumn } from '@/components/shared/DataTable'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { SearchInput } from '@/components/shared/SearchInput'
+import { StatusBadge } from '@/components/shared/StatusBadge'
+import { TableToolbar } from '@/components/shared/TableToolbar'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
-  ScrollText,
-  Download,
-  Filter,
-  Eye,
-} from 'lucide-react'
-import { SidePanel } from '../components/ConfirmDialog'
-import { PageHeader, Pagination } from '../components/PageHeader'
-import { useToast } from '../components/Toast'
-import { useAdminLanguage } from '../i18n/LanguageContext'
-import {
-  Button,
-  Card,
-  EmptyState,
-  SearchInput,
-  Skeleton,
-  StatusPill,
-} from '../components/ui'
-import { useAsyncData } from '../hooks/useAsyncData'
-import { exportCsv, paginate } from '../lib/utils'
-import { fetchSystemLogsAdmin } from '../api/services/adminData'
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useAdminLanguage } from '@/i18n/LanguageContext'
+import { useAsyncData } from '@/hooks/useAsyncData'
+import { exportCsv, paginate } from '@/lib/utils'
+import { fetchSystemLogsAdmin } from '@/api/services/adminData'
 import {
   logCategories,
   logSeverities,
   type LogCategory,
   type SystemLog,
-} from '../data/systemLogsData'
-import './SystemLogs.css'
+} from '@/data/systemLogsData'
 
 const PAGE_SIZE = 10
 
@@ -34,33 +34,13 @@ async function fetchLogs() {
   return fetchSystemLogsAdmin()
 }
 
-function SystemLogsSkeleton() {
-  return (
-    <div className="system-logs-page cy-page" aria-busy="true">
-      <div className="system-logs-tabs">
-        {Array.from({ length: 5 }).map((_, i) => (
-          <Skeleton key={i} variant="text" style={{ width: 100, height: 36 }} />
-        ))}
-      </div>
-      <div className="cy-table-card">
-        {Array.from({ length: 8 }).map((_, i) => (
-          <div key={i} className="cy-skeleton--row">
-            <Skeleton variant="text" style={{ flex: 1 }} />
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
 export default function SystemLogs() {
   const { t } = useAdminLanguage()
-  const { toast } = useToast()
-  const { data: logs, loading, error } = useAsyncData(fetchLogs, [])
+  const { data: logs, loading, error, refetch } = useAsyncData(fetchLogs, [])
 
   const [activeTab, setActiveTab] = useState<LogCategory>('login')
   const [search, setSearch] = useState('')
-  const [severityFilter, setSeverityFilter] = useState(logSeverities[0])
+  const [severityFilter, setSeverityFilter] = useState<string>(logSeverities[0])
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<SystemLog | null>(null)
   const [panelOpen, setPanelOpen] = useState(false)
@@ -102,7 +82,7 @@ export default function SystemLogs() {
 
   const handleExport = () => {
     if (!filtered.length) {
-      toast({ title: 'Nothing to export', description: 'No logs match current filters.', tone: 'warning' })
+      toast.warning('Nothing to export', { description: 'No logs match current filters.' })
       return
     }
     exportCsv(
@@ -110,178 +90,215 @@ export default function SystemLogs() {
       ['ID', 'Timestamp', 'Severity', 'User', 'Action', 'Resource', 'IP', 'City', 'Details'],
       filtered.map((l) => [l.id, l.timestamp, l.severity, l.user, l.action, l.resource, l.ip, l.city, l.details]),
     )
-    toast({ title: 'Export complete', description: `${filtered.length} log entries exported as CSV.` })
+    toast.success('Export complete', { description: `${filtered.length} log entries exported as CSV.` })
   }
 
-  if (loading) return <SystemLogsSkeleton />
-
-  if (error || !logs) {
-    return (
-      <Card>
-        <EmptyState
-          icon={<ScrollText size={24} strokeWidth={1.75} />}
-          title="Unable to load system logs"
-          description={error ?? 'Could not fetch log data.'}
-          action={<Button variant="primary" onClick={() => window.location.reload()}>Retry</Button>}
-        />
-      </Card>
-    )
-  }
+  const columns: DataTableColumn<SystemLog>[] = useMemo(
+    () => [
+      {
+        key: 'id',
+        header: 'ID',
+        render: (log) => (
+          <span className="font-mono text-xs font-medium text-foreground whitespace-nowrap">
+            {log.id}
+          </span>
+        ),
+      },
+      {
+        key: 'timestamp',
+        header: 'Timestamp',
+        render: (log) => (
+          <span className="font-mono text-xs text-muted-foreground whitespace-nowrap">
+            {log.timestamp}
+          </span>
+        ),
+      },
+      {
+        key: 'severity',
+        header: 'Severity',
+        render: (log) => (
+          <StatusBadge
+            status={log.severity}
+            tone={log.severity === 'Error' ? 'failed' : log.severity === 'Warning' ? 'warning' : 'info'}
+          />
+        ),
+      },
+      {
+        key: 'user',
+        header: 'User',
+        render: (log) => <span className="text-xs font-medium text-foreground">{log.user}</span>,
+      },
+      {
+        key: 'action',
+        header: 'Action',
+        render: (log) => <span className="text-xs text-foreground">{log.action}</span>,
+      },
+      {
+        key: 'resource',
+        header: 'Resource',
+        render: (log) => (
+          <span className="font-mono text-xs text-muted-foreground">{log.resource}</span>
+        ),
+      },
+      {
+        key: 'ip',
+        header: 'IP / City',
+        render: (log) => (
+          <div className="text-xs whitespace-nowrap">
+            <span className="font-mono">{log.ip}</span>
+            {log.city ? <span className="ml-1.5 text-muted-foreground">({log.city})</span> : null}
+          </div>
+        ),
+      },
+      {
+        key: 'inspect',
+        header: '',
+        align: 'right',
+        render: (log) => (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+            aria-label={`Inspect log ${log.id}`}
+            onClick={(e) => {
+              e.stopPropagation()
+              openDetail(log)
+            }}
+          >
+            <Eye className="h-4 w-4" />
+          </Button>
+        ),
+      },
+    ],
+    [],
+  )
 
   return (
-    <div className="system-logs-page cy-page">
+    <div className="space-y-5">
       <PageHeader
-        title={t('pages.logs.title')}
-        subtitle={t('pages.logs.subtitle')}
-        crumbs={[{ label: 'Platform' }, { label: 'System Logs' }]}
+        title={t('pages.systemLogs.title')}
+        subtitle={t('pages.systemLogs.subtitle')}
+        crumbs={[{ label: 'Dashboard', to: '/' }, { label: 'System Logs' }]}
         actions={
-          <Button variant="secondary" onClick={handleExport}>
-            <Download size={16} strokeWidth={1.75} />
+          <Button variant="outline" size="sm" onClick={handleExport}>
+            <Download className="h-3.5 w-3.5" />
             Export CSV
           </Button>
         }
       />
 
-      <div className="system-logs-tabs" role="tablist" aria-label="Log categories">
-        {logCategories.map((cat) => (
-          <button
-            key={cat.id}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === cat.id}
-            className={`system-logs-tab ${activeTab === cat.id ? 'is-active' : ''}`}
-            onClick={() => { setActiveTab(cat.id); setPage(1) }}
-          >
-            {cat.label}
-            <span className="system-logs-tab__count">{tabCounts[cat.id] ?? 0}</span>
-          </button>
-        ))}
-      </div>
+      <Tabs
+        value={activeTab}
+        onValueChange={(v) => {
+          setActiveTab(v as LogCategory)
+          setPage(1)
+        }}
+      >
+        <TabsList className="w-full justify-start overflow-x-auto">
+          {logCategories.map((cat) => (
+            <TabsTrigger key={cat.id} value={cat.id} className="gap-1.5">
+              <span>{cat.label}</span>
+              <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                {tabCounts[cat.id] ?? 0}
+              </Badge>
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
 
-      <div className="cy-page__toolbar">
-        <div className="cy-page__toolbar-left">
-          <SearchInput
-            value={search}
-            onChange={(v) => { setSearch(v); setPage(1) }}
-            placeholder="Search logs by user, action, IP…"
-          />
-        </div>
-        <div className="cy-page__toolbar-right">
-          <div className="cy-page__filters">
-            <Filter size={14} strokeWidth={1.75} />
-            <select
-              value={severityFilter}
-              onChange={(e) => { setSeverityFilter(e.target.value as typeof severityFilter); setPage(1) }}
-            >
-              {logSeverities.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-          </div>
-        </div>
-      </div>
+      <TableToolbar>
+        <SearchInput
+          value={search}
+          onChange={(v) => {
+            setSearch(v)
+            setPage(1)
+          }}
+          placeholder="Search log ID, user, action, IP…"
+          ariaLabel="Search system logs"
+        />
+        <Select
+          value={severityFilter}
+          onValueChange={(v) => {
+            setSeverityFilter(v)
+            setPage(1)
+          }}
+        >
+          <SelectTrigger className="w-[155px]" aria-label="Filter by severity">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {logSeverities.map((sev) => (
+              <SelectItem key={sev} value={sev}>
+                {sev}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </TableToolbar>
 
-      <div className="cy-table-card">
-        <div className="cy-table-wrap">
-          <table className="cy-table">
-            <thead>
-              <tr>
-                <th>Timestamp</th>
-                <th>Severity</th>
-                <th>User</th>
-                <th>Action</th>
-                <th>Resource</th>
-                <th>IP / City</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {paged.items.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="cy-table__empty-cell">
-                    <EmptyState
-                      icon={<ScrollText size={20} strokeWidth={1.75} />}
-                      title="No logs found"
-                      description="Try a different category or adjust filters."
-                    />
-                  </td>
-                </tr>
-              ) : (
-                paged.items.map((log) => (
-                  <tr key={log.id} className="cy-table__row" tabIndex={0} onClick={() => openDetail(log)}>
-                    <td>
-                      <span className="cy-table__mono">{log.timestamp}</span>
-                    </td>
-                    <td><StatusPill status={log.severity} /></td>
-                    <td><span className="cy-table__primary">{log.user}</span></td>
-                    <td>{log.action}</td>
-                    <td>{log.resource}</td>
-                    <td>
-                      <span className="cy-table__primary">{log.ip}</span>
-                      <span className="cy-table__secondary">{log.city}</span>
-                    </td>
-                    <td>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={(e) => { e.stopPropagation(); openDetail(log) }}
-                      >
-                        <Eye size={14} strokeWidth={1.75} />
-                        View
-                      </Button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-        {paged.total > 0 ? (
-          <Pagination
-            page={paged.page}
-            totalPages={paged.totalPages}
-            total={paged.total}
-            pageSize={PAGE_SIZE}
-            onPageChange={setPage}
-          />
-        ) : null}
-      </div>
+      <DataTable
+        data={paged.items}
+        columns={columns}
+        getRowKey={(l) => l.id}
+        loading={loading}
+        error={error}
+        onRetry={refetch}
+        onRowClick={openDetail}
+        emptyTitle="No log entries"
+        emptyDescription="No logs match the selected category or filters."
+        pagination={{
+          page: paged.page,
+          totalPages: paged.totalPages,
+          total: paged.total,
+          pageSize: PAGE_SIZE,
+          onPageChange: setPage,
+        }}
+      />
 
       <SidePanel
         open={panelOpen}
-        title="Log detail"
+        title={selected ? `Log ${selected.id}` : 'Log details'}
         onClose={() => setPanelOpen(false)}
-        width={520}
       >
         {selected ? (
-          <div className="system-log-detail">
-            <div className="system-log-detail__header">
-              <StatusPill status={selected.severity} />
-              <span className="cy-table__mono">{selected.id}</span>
-            </div>
-            <dl className="system-log-detail__grid">
-              <div><dt>Timestamp</dt><dd>{selected.timestamp}</dd></div>
-              <div><dt>User</dt><dd>{selected.user}</dd></div>
-              <div><dt>Action</dt><dd>{selected.action}</dd></div>
-              <div><dt>Resource</dt><dd>{selected.resource}</dd></div>
-              <div><dt>IP address</dt><dd>{selected.ip}</dd></div>
-              <div><dt>City</dt><dd>{selected.city}</dd></div>
-            </dl>
-            <div className="system-log-detail__body">
-              <h4>Details</h4>
-              <p>{selected.details}</p>
-            </div>
-            {selected.metadata ? (
-              <div className="system-log-detail__meta">
-                <h4>Metadata</h4>
-                <dl>
-                  {Object.entries(selected.metadata).map(([key, val]) => (
-                    <div key={key}>
-                      <dt>{key}</dt>
-                      <dd>{val}</dd>
-                    </div>
-                  ))}
-                </dl>
+          <div className="space-y-4">
+            <dl className="divide-y divide-border rounded-xl border border-border bg-card text-xs">
+              <div className="flex justify-between px-3.5 py-2.5">
+                <dt className="text-muted-foreground">Timestamp</dt>
+                <dd className="font-mono text-foreground">{selected.timestamp}</dd>
               </div>
-            ) : null}
+              <div className="flex justify-between px-3.5 py-2.5">
+                <dt className="text-muted-foreground">Severity</dt>
+                <dd>
+                  <StatusBadge
+                    status={selected.severity}
+                    tone={selected.severity === 'Error' ? 'failed' : selected.severity === 'Warning' ? 'warning' : 'info'}
+                  />
+                </dd>
+              </div>
+              <div className="flex justify-between px-3.5 py-2.5">
+                <dt className="text-muted-foreground">User</dt>
+                <dd className="font-medium text-foreground">{selected.user}</dd>
+              </div>
+              <div className="flex justify-between px-3.5 py-2.5">
+                <dt className="text-muted-foreground">Action</dt>
+                <dd className="text-foreground">{selected.action}</dd>
+              </div>
+              <div className="flex justify-between px-3.5 py-2.5">
+                <dt className="text-muted-foreground">Resource</dt>
+                <dd className="font-mono text-foreground">{selected.resource}</dd>
+              </div>
+              <div className="flex justify-between px-3.5 py-2.5">
+                <dt className="text-muted-foreground">IP / City</dt>
+                <dd className="font-mono text-foreground">
+                  {selected.ip} {selected.city ? `(${selected.city})` : ''}
+                </dd>
+              </div>
+            </dl>
+            <div className="rounded-xl border border-border bg-muted/40 p-3.5 text-xs">
+              <p className="font-semibold text-muted-foreground">Details</p>
+              <p className="mt-1 whitespace-pre-wrap text-foreground">{selected.details}</p>
+            </div>
           </div>
         ) : null}
       </SidePanel>

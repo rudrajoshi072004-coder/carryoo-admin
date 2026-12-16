@@ -1,5 +1,8 @@
-import axios, { type AxiosError } from 'axios'
+import axios, { type AxiosError, type InternalAxiosRequestConfig } from 'axios'
+import { reportAdminException, shouldReportHttpStatus } from '@/lib/monitoring'
+import { invalidateCache } from '@/lib/queryCache'
 import type { ApiEnvelope } from './types'
+import { collectPaginatedResults, type TypeGuard } from './pagination'
 
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL?.trim() ||
@@ -8,6 +11,55 @@ export const API_BASE_URL =
 const TOKEN_KEY = 'carryoo_admin_access'
 const REFRESH_KEY = 'carryoo_admin_refresh'
 const USER_KEY = 'carryoo_admin_user'
+const SESSION_NOTICE_KEY = 'carryoo_admin_session_notice'
+
+export const SESSION_INVALIDATED_EVENT = 'carryoo:session-invalidated'
+export const ACCESS_TOKEN_UPDATED_EVENT = 'carryoo:access-token-updated'
+
+let loggingOut = false
+let sessionEpoch = 0
+let refreshInFlight: Promise<string | null> | null = null
+
+export function setLoggingOut(value: boolean): void {
+  loggingOut = value
+}
+
+export function bumpSessionEpoch(): number {
+  sessionEpoch += 1
+  return sessionEpoch
+}
+
+export function getSessionEpoch(): number {
+  return sessionEpoch
+}
+
+export function consumeSessionNotice(): string | null {
+  try {
+    const notice = sessionStorage.getItem(SESSION_NOTICE_KEY)
+    if (notice) {
+      sessionStorage.removeItem(SESSION_NOTICE_KEY)
+    }
+    return notice
+  } catch {
+    return null
+  }
+}
+
+export function invalidateClientSession(notice?: string): void {
+  sessionEpoch += 1
+  clearSession()
+  invalidateCache()
+  if (notice) {
+    try {
+      sessionStorage.setItem(SESSION_NOTICE_KEY, notice)
+    } catch {
+      // ignore storage errors
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SESSION_INVALIDATED_EVENT, { detail: { notice } }))
+  }
+}
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
@@ -17,6 +69,26 @@ export const api = axios.create({
     'Content-Type': 'application/json',
   },
 })
+
+export async function fetchAllPages<T>(
+  path: string,
+  params: Record<string, string | number | undefined> | undefined,
+  isItem: TypeGuard<T>,
+  getItemKey: (item: T) => string,
+): Promise<T[]> {
+  const startedInSession = sessionEpoch
+  return collectPaginatedResults({
+    initialUrl: api.getUri({ url: path, params }),
+    baseUrl: API_BASE_URL,
+    fetchPage: async (url) => {
+      if (startedInSession !== sessionEpoch) throw new axios.CanceledError('Admin session changed.')
+      const { data } = await api.get<unknown>(url)
+      return data
+    },
+    isItem,
+    getItemKey,
+  })
+}
 
 export function getStoredAccessToken(): string | null {
   return localStorage.getItem(TOKEN_KEY)
@@ -36,8 +108,16 @@ export function getStoredUser(): import('./types').AuthUser | null {
   }
 }
 
-export function persistSession(access: string, refresh: string, user: import('./types').AuthUser) {
+function publishAccessToken(access: string): void {
+  const previous = localStorage.getItem(TOKEN_KEY)
   localStorage.setItem(TOKEN_KEY, access)
+  if (previous !== access && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(ACCESS_TOKEN_UPDATED_EVENT))
+  }
+}
+
+export function persistSession(access: string, refresh: string, user: import('./types').AuthUser) {
+  publishAccessToken(access)
   localStorage.setItem(REFRESH_KEY, refresh)
   localStorage.setItem(USER_KEY, JSON.stringify(user))
 }
@@ -48,7 +128,71 @@ export function clearSession() {
   localStorage.removeItem(USER_KEY)
 }
 
+function isAuthLifecyclePath(url?: string): boolean {
+  if (!url) return false
+  return (
+    url.includes('/auth/login/') ||
+    url.includes('/auth/admin/accept-invite') ||
+    url.includes('/auth/admin/forgot-password') ||
+    url.includes('/auth/admin/reset-password') ||
+    url.includes('/auth/jwt/refresh') ||
+    url.includes('/auth/logout')
+  )
+}
+
+async function performSingleFlightRefresh(expectedEpoch: number): Promise<string | null> {
+  if (refreshInFlight) {
+    return refreshInFlight
+  }
+
+  refreshInFlight = (async () => {
+    const refresh = getStoredRefreshToken()
+    if (!refresh || expectedEpoch !== sessionEpoch || loggingOut) {
+      return null
+    }
+    try {
+      const res = await axios.post<ApiEnvelope<{ access: string; refresh?: string }> | { access: string; refresh?: string }>(
+        `${API_BASE_URL}/auth/jwt/refresh`,
+        { refresh },
+        { headers: { Accept: 'application/json', 'Content-Type': 'application/json' } },
+      )
+      if (expectedEpoch !== sessionEpoch || loggingOut) {
+        return null
+      }
+      const raw = res.data as Record<string, unknown>
+      const payload = (raw && typeof raw === 'object' && 'data' in raw && raw.data && typeof raw.data === 'object'
+        ? raw.data
+        : raw) as { access?: string; refresh?: string }
+      const access = payload?.access
+      if (!access) {
+        return null
+      }
+      publishAccessToken(access)
+      if (payload.refresh) {
+        localStorage.setItem(REFRESH_KEY, payload.refresh)
+      }
+      return access
+    } catch {
+      return null
+    }
+  })().finally(() => {
+    refreshInFlight = null
+  })
+
+  return refreshInFlight
+}
+
+type TrackedRequestConfig = InternalAxiosRequestConfig & {
+  _retried?: boolean
+  _sessionEpoch?: number
+}
+
 api.interceptors.request.use((config) => {
+  const tracked = config as TrackedRequestConfig
+  if (tracked._sessionEpoch !== undefined && tracked._sessionEpoch !== sessionEpoch) {
+    throw new axios.CanceledError('Admin session changed.')
+  }
+  tracked._sessionEpoch = sessionEpoch
   const token = getStoredAccessToken()
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
@@ -64,6 +208,10 @@ api.interceptors.request.use((config) => {
 
 api.interceptors.response.use(
   (response) => {
+    const tracked = response.config as TrackedRequestConfig
+    if (tracked._sessionEpoch !== undefined && tracked._sessionEpoch !== sessionEpoch) {
+      throw new axios.CanceledError('Admin session changed.')
+    }
     const body = response.data as ApiEnvelope<unknown> | unknown
     if (body && typeof body === 'object' && 'success' in body && (body as ApiEnvelope<unknown>).success === true) {
       response.data = (body as ApiEnvelope<unknown>).data
@@ -71,32 +219,47 @@ api.interceptors.response.use(
     return response
   },
   async (error: AxiosError) => {
-    const original = error.config as typeof error.config & { _retried?: boolean }
+    const original = error.config as TrackedRequestConfig | undefined
     const status = error.response?.status
 
-    if (status === 401 && original && !original._retried) {
-      const refresh = getStoredRefreshToken()
-      if (refresh) {
-        original._retried = true
-        try {
-          const res = await axios.post<ApiEnvelope<{ access: string; refresh?: string }>>(
-            `${API_BASE_URL}/auth/jwt/refresh`,
-            { refresh },
-            { headers: { Accept: 'application/json', 'Content-Type': 'application/json' } },
-          )
-          const payload = res.data.data ?? (res.data as unknown as { access: string })
-          const access = payload.access
-          if (access) {
-            localStorage.setItem(TOKEN_KEY, access)
-            if (payload.refresh) localStorage.setItem(REFRESH_KEY, payload.refresh)
-            original.headers = original.headers ?? {}
-            original.headers.Authorization = `Bearer ${access}`
-            return api.request(original)
-          }
-        } catch {
-          clearSession()
-        }
+    // Disregard late 401/error handling if the session already rotated or logged out.
+    if (original?._sessionEpoch !== undefined && original._sessionEpoch !== sessionEpoch) {
+      throw error
+    }
+
+    if (
+      status === 401 &&
+      original &&
+      !loggingOut &&
+      !isAuthLifecyclePath(original.url)
+    ) {
+      if (original._retried) {
+        invalidateClientSession('Your session is no longer valid. Please sign in again.')
+        throw error
       }
+
+      const requestEpoch = original._sessionEpoch ?? sessionEpoch
+      const refresh = getStoredRefreshToken()
+      if (!refresh) {
+        invalidateClientSession('Your session has expired. Please sign in again.')
+        throw error
+      }
+
+      original._retried = true
+      const nextAccess = await performSingleFlightRefresh(requestEpoch)
+      if (nextAccess && requestEpoch === sessionEpoch) {
+        original.headers = original.headers ?? {}
+        original.headers.Authorization = `Bearer ${nextAccess}`
+        return api.request(original)
+      }
+
+      if (requestEpoch === sessionEpoch && !loggingOut) {
+        invalidateClientSession('Your session expired or your access changed. Please sign in again.')
+      }
+    }
+
+    if (shouldReportHttpStatus(status)) {
+      reportAdminException(error, 'admin.http')
     }
 
     throw error
@@ -133,11 +296,18 @@ export function getApiErrorMessage(error: unknown): string {
       const errors = data.errors as Record<string, unknown> | undefined
       if (typeof errors?.detail === 'string') return errors.detail
       if (typeof data.detail === 'string') return data.detail
+      if (typeof data.message === 'string') return data.message
     }
-    return 'You do not have permission for this action. Sign in with an admin account.'
+    return 'You do not have permission for this action. Sign in with an authorized account.'
   }
   if (status === 401) {
+    if (data && typeof data === 'object' && typeof data.detail === 'string') {
+      return data.detail
+    }
     return 'Session expired. Please sign in again.'
+  }
+  if (status === 429) {
+    return 'Too many attempts. Please wait a minute and try again.'
   }
   if (typeof data === 'string') return data.slice(0, 300)
   if (data && typeof data === 'object') {

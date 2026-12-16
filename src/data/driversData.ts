@@ -33,6 +33,8 @@ export interface Driver {
   userId?: string | null
   isBlocked?: boolean
   blockReason?: string
+  isTemporarilySuspended?: boolean
+  activeSuspensionExpiresAt?: string | null
   name: string
   phone: string
   accountPhone?: string
@@ -42,6 +44,7 @@ export interface Driver {
   vehicleType: string
   city: string
   rating: number
+  ratingCount?: number
   wallet: number
   status: DriverStatus
   trips: number

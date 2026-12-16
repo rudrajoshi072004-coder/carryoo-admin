@@ -1,49 +1,74 @@
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
-import { ToastProvider } from './components/Toast'
-import ProtectedRoute from './components/ProtectedRoute'
-import { AuthProvider } from './context/AuthContext'
-import DashboardLayout from './layouts/DashboardLayout'
-import { ErrorBoundary } from './components/ErrorBoundary'
-import { AdminLanguageProvider } from './i18n/LanguageContext'
-import Login from './pages/Login'
-import Dashboard from './pages/Dashboard'
-import Drivers from './pages/Drivers'
-import Orders from './pages/Orders'
-import Customers from './pages/Customers'
-import Abuse from './pages/Abuse'
-import ActionHistory from './pages/ActionHistory'
-import Trips from './pages/Trips'
-import LiveTracking from './pages/LiveTracking'
-import ZonalMaps from './pages/ZonalMaps'
-import Payments from './pages/Payments'
-import Wallet from './pages/Wallet'
-import Documents from './pages/Documents'
-import Vehicles from './pages/Vehicles'
-import Pricing from './pages/Pricing'
-import DriverOffers from './pages/DriverOffers'
-import Incentives from './pages/Incentives'
-import Support from './pages/Support'
-import Analytics from './pages/Analytics'
-import Reports from './pages/Reports'
-import Notifications from './pages/Notifications'
-import Settings from './pages/Settings'
-import AdminUsers from './pages/AdminUsers'
-import GstInvoices from './pages/GstInvoices'
-import SystemLogs from './pages/SystemLogs'
+import ProtectedRoute from '@/components/ProtectedRoute'
+import { AuthProvider } from '@/context/AuthContext'
+import DashboardLayout from '@/layouts/DashboardLayout'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
+import { initAdminMonitoring } from '@/lib/monitoring'
+import { AdminLanguageProvider } from '@/i18n/LanguageContext'
+import { Toaster } from '@/components/ui/sonner'
+import { DashboardSkeleton } from '@/components/shared/LoadingSkeleton'
+
+const Login = lazy(() => import('@/pages/Login'))
+const AcceptInvite = lazy(() => import('@/pages/AcceptInvite'))
+const ForgotPassword = lazy(() => import('@/pages/ForgotPassword'))
+const ResetPassword = lazy(() => import('@/pages/ResetPassword'))
+const Dashboard = lazy(() => import('@/pages/Dashboard'))
+const Drivers = lazy(() => import('@/pages/Drivers'))
+const DriverRatings = lazy(() => import('@/pages/DriverRatings'))
+const Customers = lazy(() => import('@/pages/Customers'))
+const Abuse = lazy(() => import('@/pages/Abuse'))
+const ActionHistory = lazy(() => import('@/pages/ActionHistory'))
+const Orders = lazy(() => import('@/pages/Orders'))
+const Trips = lazy(() => import('@/pages/Trips'))
+const LiveTracking = lazy(() => import('@/pages/LiveTracking'))
+const ZonalMaps = lazy(() => import('@/pages/ZonalMaps'))
+const Payments = lazy(() => import('@/pages/Payments'))
+const Refunds = lazy(() => import('@/pages/Refunds'))
+const Reconciliation = lazy(() => import('@/pages/Reconciliation'))
+const Wallet = lazy(() => import('@/pages/Wallet'))
+const Documents = lazy(() => import('@/pages/Documents'))
+const Vehicles = lazy(() => import('@/pages/Vehicles'))
+const FleetOwners = lazy(() => import('@/pages/FleetOwners'))
+const Pricing = lazy(() => import('@/pages/Pricing'))
+const DriverOffers = lazy(() => import('@/pages/DriverOffers'))
+const Coupons = lazy(() => import('@/pages/Coupons'))
+const Incentives = lazy(() => import('@/pages/Incentives'))
+const Support = lazy(() => import('@/pages/Support'))
+const Analytics = lazy(() => import('@/pages/Analytics'))
+const Reports = lazy(() => import('@/pages/Reports'))
+const Notifications = lazy(() => import('@/pages/Notifications'))
+const Settings = lazy(() => import('@/pages/Settings'))
+const AdminUsers = lazy(() => import('@/pages/AdminUsers'))
+const GstInvoices = lazy(() => import('@/pages/GstInvoices'))
+const SystemLogs = lazy(() => import('@/pages/SystemLogs'))
+
+initAdminMonitoring()
 
 export default function App() {
   return (
     <ErrorBoundary>
       <AdminLanguageProvider>
         <AuthProvider>
-          <ToastProvider>
-            <BrowserRouter>
+          <Toaster />
+          <BrowserRouter>
+            <Suspense
+              fallback={
+                <div className="p-6">
+                  <DashboardSkeleton />
+                </div>
+              }
+            >
               <Routes>
                 <Route path="/login" element={<Login />} />
+                <Route path="/accept-invite" element={<AcceptInvite />} />
+                <Route path="/forgot-password" element={<ForgotPassword />} />
+                <Route path="/reset-password" element={<ResetPassword />} />
                 <Route element={<ProtectedRoute />}>
                   <Route element={<DashboardLayout />}>
                     <Route index element={<Dashboard />} />
                     <Route path="drivers" element={<Drivers />} />
+                    <Route path="driver-ratings" element={<DriverRatings />} />
                     <Route path="customers" element={<Customers />} />
                     <Route path="abuse" element={<Abuse />} />
                     <Route path="action-history" element={<ActionHistory />} />
@@ -52,11 +77,15 @@ export default function App() {
                     <Route path="live-tracking" element={<LiveTracking />} />
                     <Route path="zonal-maps" element={<ZonalMaps />} />
                     <Route path="payments" element={<Payments />} />
+                    <Route path="refunds" element={<Refunds />} />
+                    <Route path="reconciliation" element={<Reconciliation />} />
                     <Route path="wallet" element={<Wallet />} />
                     <Route path="documents" element={<Documents />} />
                     <Route path="vehicles" element={<Vehicles />} />
+                    <Route path="fleet-owners" element={<FleetOwners />} />
                     <Route path="pricing" element={<Pricing />} />
                     <Route path="driver-offers" element={<DriverOffers />} />
+                    <Route path="coupons" element={<Coupons />} />
                     <Route path="incentives" element={<Incentives />} />
                     <Route path="support" element={<Support />} />
                     <Route path="analytics" element={<Analytics />} />
@@ -70,8 +99,8 @@ export default function App() {
                 </Route>
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
-            </BrowserRouter>
-          </ToastProvider>
+            </Suspense>
+          </BrowserRouter>
         </AuthProvider>
       </AdminLanguageProvider>
     </ErrorBoundary>

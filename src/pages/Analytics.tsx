@@ -1,375 +1,522 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Area,
   AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
-  Cell,
   Legend,
-  Line,
-  LineChart,
-  Pie,
-  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts'
+import { CircleX, MapPin, RefreshCw, Route, TrendingUp, Users } from 'lucide-react'
+import { useAuth } from '@/context/AuthContext'
+import { getApiErrorMessage } from '@/api/client'
 import {
-  BarChart3,
-  TrendingUp,
-  Users,
-  Route,
-  CircleX,
-} from 'lucide-react'
-import { PageHeader } from '../components/PageHeader'
-import { useAdminLanguage } from '../i18n/LanguageContext'
-import { Card, CardHeader, CardBody, Button, EmptyState, Skeleton } from '../components/ui'
-import { useAsyncData } from '../hooks/useAsyncData'
-import { formatINR } from '../lib/utils'
-import { fetchAnalyticsAdmin } from '../api/services/adminData'
-import './Analytics.css'
+  fetchAnalyticsFull,
+  fetchDashboardOverview,
+  type AnalyticsDatePreset,
+  type AnalyticsFullResponse,
+  type AnalyticsGranularity,
+  type DashboardOverviewResponse,
+} from '@/api/services/analytics'
+import { ErrorState } from '@/components/shared/EmptyState'
+import { DashboardSkeleton } from '@/components/shared/LoadingSkeleton'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { useAdminLanguage } from '@/i18n/LanguageContext'
+import { formatINR } from '@/lib/utils'
 
 const chartTooltipStyle = {
-  background: '#fff',
-  border: '1px solid #e2e8f0',
+  background: 'var(--cy-surface)',
+  border: '1px solid var(--cy-border)',
   borderRadius: 12,
   fontSize: 12,
-  boxShadow: '0 4px 16px rgba(15, 23, 42, 0.06)',
+  boxShadow: 'var(--cy-shadow-md)',
 }
 
-const axisTick = { fill: '#94a3b8', fontSize: 11 }
-
-async function fetchAnalytics() {
-  return fetchAnalyticsAdmin()
-}
+const axisTick = { fill: 'var(--cy-text-muted)', fontSize: 11 }
+const HEAT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
 function heatColor(trips: number) {
-  if (trips >= 90) return '#1d4ed8'
-  if (trips >= 70) return '#2563eb'
-  if (trips >= 50) return '#3b82f6'
-  if (trips >= 30) return '#93c5fd'
-  return '#dbeafe'
+  if (trips >= 20) return '#1d4ed8'
+  if (trips >= 10) return '#2563eb'
+  if (trips >= 5) return '#3b82f6'
+  if (trips >= 1) return '#93c5fd'
+  return '#e2e8f0'
 }
 
-function AnalyticsSkeleton() {
-  return (
-    <div className="analytics-page cy-page" aria-busy="true">
-      <div className="analytics-summary">
-        {Array.from({ length: 4 }).map((_, i) => (
-          <Skeleton key={i} variant="card" style={{ height: 88 }} />
-        ))}
-      </div>
-      <div className="analytics-charts">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <div key={i} className="cy-card" style={{ padding: 20 }}>
-            <Skeleton variant="title" style={{ marginBottom: 16 }} />
-            <Skeleton variant="chart" />
-          </div>
-        ))}
-      </div>
-    </div>
-  )
+function formatIstRefreshed(iso: string | undefined): string {
+  if (!iso) return '—'
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(iso))
+  } catch {
+    return iso
+  }
 }
 
 export default function Analytics() {
+  const { user, assignedCities } = useAuth()
+  const isCityManager = user?.role === 'city_manager'
   const { t } = useAdminLanguage()
-  const { data, loading, error } = useAsyncData(fetchAnalytics, [])
+  const [preset, setPreset] = useState<AnalyticsDatePreset>('last_30_days')
+  const [granularity, setGranularity] = useState<AnalyticsGranularity>('daily')
+  const [selectedCity, setSelectedCity] = useState<string>('__all__')
+  const [analytics, setAnalytics] = useState<AnalyticsFullResponse | null>(null)
+  const [overview, setOverview] = useState<DashboardOverviewResponse | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const epochRef = useRef(0)
 
-  if (loading) return <AnalyticsSkeleton />
+  const loadAnalytics = useCallback(async () => {
+    const epoch = ++epochRef.current
+    setLoading(true)
+    setError(null)
+    try {
+      const params = {
+        date_preset: preset,
+        granularity,
+        ...(selectedCity !== '__all__' ? { city: selectedCity } : {}),
+      }
+      const [fullRes, ovRes] = await Promise.all([
+        fetchAnalyticsFull(params),
+        fetchDashboardOverview(params),
+      ])
+      if (epoch === epochRef.current) {
+        setAnalytics(fullRes)
+        setOverview(ovRes)
+      }
+    } catch (err: unknown) {
+      if (epoch !== epochRef.current) return
+      setError(getApiErrorMessage(err))
+    } finally {
+      if (epoch === epochRef.current) {
+        setLoading(false)
+      }
+    }
+  }, [preset, granularity, selectedCity])
 
-  if (error || !data) {
+  useEffect(() => {
+    void loadAnalytics()
+  }, [loadAnalytics])
+
+  if (loading && !analytics) {
     return (
-      <Card>
-        <EmptyState
-          icon={<BarChart3 size={24} strokeWidth={1.75} />}
-          title="Unable to load analytics"
-          description={error ?? 'Could not fetch analytics data.'}
-          action={<Button variant="primary" onClick={() => window.location.reload()}>Retry</Button>}
+      <div className="space-y-6">
+        <PageHeader
+          title={t('pages.analytics.title')}
+          subtitle={t('pages.analytics.subtitle')}
+          crumbs={[{ label: 'Insights' }, { label: 'Analytics' }]}
         />
-      </Card>
+        <DashboardSkeleton />
+      </div>
     )
   }
 
-  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-  const hours = [6, 8, 10, 12, 14, 16, 18, 20, 22, 0, 2]
+  if (error && !analytics) {
+    return (
+      <ErrorState
+        title="Unable to load analytics"
+        description={error}
+        action={<Button onClick={() => void loadAnalytics()}>Retry</Button>}
+      />
+    )
+  }
+
+  const financialsAuthorized = Boolean(analytics?.meta.financials_authorized)
+  const rawTrends: AnalyticsFullResponse['trends'] = analytics?.trends ?? []
+  const trendData = rawTrends.map((row) => ({
+    ...row,
+    gross_num: row.gross_booking_value ? Number(row.gross_booking_value) : 0,
+    collections_num: row.confirmed_collections ? Number(row.confirmed_collections) : 0,
+    commission_num: row.platform_commission ? Number(row.platform_commission) : 0,
+  }))
+
+  const heatLookup = new Map<string, number>()
+  for (const cell of analytics?.booking_breakdown.heatmap_grid ?? []) {
+    heatLookup.set(`${cell.day}:${cell.hour}`, cell.bookings)
+  }
+
+  const authorizedCities = analytics?.meta.authorized_cities ?? assignedCities
 
   return (
-    <div className="analytics-page cy-page">
+    <div className="space-y-6">
       <PageHeader
         title={t('pages.analytics.title')}
-        subtitle={t('pages.analytics.subtitle')}
+        subtitle={
+          isCityManager && authorizedCities.length > 0
+            ? `${analytics?.meta.start_date ?? ''} to ${analytics?.meta.end_date ?? ''} (IST) · Scope: ${selectedCity !== '__all__' ? selectedCity : authorizedCities.join(', ')} · Refreshed ${formatIstRefreshed(analytics?.meta.refreshed_at)}`
+            : `${analytics?.meta.start_date ?? ''} to ${analytics?.meta.end_date ?? ''} (IST) · Refreshed ${formatIstRefreshed(analytics?.meta.refreshed_at)}`
+        }
         crumbs={[{ label: 'Insights' }, { label: 'Analytics' }]}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {isCityManager && authorizedCities.length > 0 ? (
+              <Select value={selectedCity} onValueChange={setSelectedCity}>
+                <SelectTrigger className="w-[175px]" aria-label="Filter by assigned city">
+                  <MapPin className="mr-1.5 h-3.5 w-3.5 text-primary" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {authorizedCities.length > 1 ? (
+                    <SelectItem value="__all__">All assigned ({authorizedCities.length})</SelectItem>
+                  ) : null}
+                  {authorizedCities.map((c) => (
+                    <SelectItem key={c} value={c}>
+                      {c}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null}
+            <Select value={preset} onValueChange={(v) => setPreset(v as AnalyticsDatePreset)}>
+              <SelectTrigger className="w-[150px]" aria-label="Date preset">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="today">Today</SelectItem>
+                <SelectItem value="yesterday">Yesterday</SelectItem>
+                <SelectItem value="last_7_days">Last 7 Days</SelectItem>
+                <SelectItem value="last_30_days">Last 30 Days</SelectItem>
+                <SelectItem value="this_month">This Month</SelectItem>
+                <SelectItem value="last_month">Last Month</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select
+              value={granularity}
+              onValueChange={(v) => setGranularity(v as AnalyticsGranularity)}
+            >
+              <SelectTrigger className="w-[130px]" aria-label="Trend granularity">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="daily">Daily</SelectItem>
+                <SelectItem value="weekly">Weekly</SelectItem>
+                <SelectItem value="monthly">Monthly</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void loadAnalytics()}
+              disabled={loading}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh
+            </Button>
+          </div>
+        }
       />
 
-      <section className="analytics-summary" aria-label="Summary metrics">
-        <div className="analytics-stat">
-          <TrendingUp size={18} strokeWidth={1.75} />
-          <div>
-            <span className="analytics-stat__label">Revenue (Jul)</span>
-            <strong>₹{data.summary.totalRevenue}L</strong>
-            <span className="analytics-stat__delta up">+{data.summary.revenueGrowth}%</span>
-          </div>
-        </div>
-        <div className="analytics-stat">
-          <Route size={18} strokeWidth={1.75} />
-          <div>
-            <span className="analytics-stat__label">Total trips</span>
-            <strong>{data.summary.totalTrips.toLocaleString('en-IN')}</strong>
-            <span className="analytics-stat__delta up">+{data.summary.tripsGrowth}%</span>
-          </div>
-        </div>
-        <div className="analytics-stat">
-          <Users size={18} strokeWidth={1.75} />
-          <div>
-            <span className="analytics-stat__label">Active drivers</span>
-            <strong>{data.summary.activeDrivers}</strong>
-            <span className="analytics-stat__delta up">+{data.summary.driverGrowth}%</span>
-          </div>
-        </div>
-        <div className="analytics-stat">
-          <CircleX size={18} strokeWidth={1.75} />
-          <div>
-            <span className="analytics-stat__label">Cancellation rate</span>
-            <strong>{data.summary.cancellationRate}%</strong>
-            <span className="analytics-stat__delta down">{data.summary.cancellationChange}%</span>
-          </div>
-        </div>
-      </section>
-
-      <h2 className="analytics-section-title">Performance Overview</h2>
-      <section className="analytics-charts" aria-label="Performance charts">
-        <Card className="analytics-chart-card">
-          <CardHeader title="Revenue Trend" subtitle="Monthly GMV (₹ lakhs) and trip volume" />
-          <CardBody className="analytics-chart-body">
-            <ResponsiveContainer width="100%" height={260}>
-              <AreaChart data={data.revenueSeries}>
-                <defs>
-                  <linearGradient id="analyticsRevFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#2563eb" stopOpacity={0.18} />
-                    <stop offset="100%" stopColor="#2563eb" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="month" tick={axisTick} axisLine={false} tickLine={false} />
-                <YAxis yAxisId="left" tick={axisTick} axisLine={false} tickLine={false} width={40} />
-                <YAxis yAxisId="right" orientation="right" tick={axisTick} axisLine={false} tickLine={false} width={48} />
-                <Tooltip contentStyle={chartTooltipStyle} />
-                <Legend wrapperStyle={{ fontSize: 12, color: '#64748b' }} iconType="circle" iconSize={8} />
-                <Area yAxisId="left" type="monotone" dataKey="revenue" name="Revenue (₹L)" stroke="#2563eb" strokeWidth={2} fill="url(#analyticsRevFill)" animationDuration={900} />
-                <Line yAxisId="right" type="monotone" dataKey="trips" name="Trips" stroke="#0ea5e9" strokeWidth={2} dot={{ r: 3, fill: '#0ea5e9', strokeWidth: 0 }} animationDuration={900} />
-              </AreaChart>
-            </ResponsiveContainer>
-          </CardBody>
-        </Card>
-
-        <Card className="analytics-chart-card">
-          <CardHeader title="Driver Performance" subtitle="Weekly completed vs cancelled trips" />
-          <CardBody className="analytics-chart-body">
-            <ResponsiveContainer width="100%" height={260}>
-              <BarChart data={data.driverPerformance} barGap={4}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="week" tick={axisTick} axisLine={false} tickLine={false} />
-                <YAxis tick={axisTick} axisLine={false} tickLine={false} width={44} />
-                <Tooltip contentStyle={chartTooltipStyle} />
-                <Legend wrapperStyle={{ fontSize: 12, color: '#64748b' }} iconType="circle" iconSize={8} />
-                <Bar dataKey="completed" name="Completed" fill="#2563eb" radius={[6, 6, 0, 0]} maxBarSize={28} animationDuration={900} />
-                <Bar dataKey="cancelled" name="Cancelled" fill="#fca5a5" radius={[6, 6, 0, 0]} maxBarSize={28} animationDuration={900} />
-              </BarChart>
-            </ResponsiveContainer>
-          </CardBody>
-        </Card>
-
-        <Card className="analytics-chart-card">
-          <CardHeader title="Customer Growth" subtitle="New vs active customers by month" />
-          <CardBody className="analytics-chart-body">
-            <ResponsiveContainer width="100%" height={260}>
-              <LineChart data={data.customerGrowth}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="month" tick={axisTick} axisLine={false} tickLine={false} />
-                <YAxis tick={axisTick} axisLine={false} tickLine={false} width={48} />
-                <Tooltip contentStyle={chartTooltipStyle} />
-                <Legend wrapperStyle={{ fontSize: 12, color: '#64748b' }} iconType="circle" iconSize={8} />
-                <Line type="monotone" dataKey="newCustomers" name="New" stroke="#0ea5e9" strokeWidth={2} dot={{ r: 3, strokeWidth: 0 }} animationDuration={900} />
-                <Line type="monotone" dataKey="activeCustomers" name="Active" stroke="#2563eb" strokeWidth={2} dot={{ r: 3, strokeWidth: 0 }} animationDuration={900} />
-              </LineChart>
-            </ResponsiveContainer>
-          </CardBody>
-        </Card>
-
-        <Card className="analytics-chart-card">
-          <CardHeader title="Peak Hours" subtitle="Average trips by hour of day" />
-          <CardBody className="analytics-chart-body">
-            <ResponsiveContainer width="100%" height={260}>
-              <BarChart data={data.peakHours}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="hour" tick={axisTick} axisLine={false} tickLine={false} />
-                <YAxis tick={axisTick} axisLine={false} tickLine={false} width={40} />
-                <Tooltip contentStyle={chartTooltipStyle} />
-                <Bar dataKey="trips" name="Trips" fill="#3b82f6" radius={[6, 6, 0, 0]} maxBarSize={36} animationDuration={900} />
-              </BarChart>
-            </ResponsiveContainer>
-          </CardBody>
-        </Card>
-      </section>
-
-      <h2 className="analytics-section-title">City & Vehicle Analytics</h2>
-      <section className="analytics-charts" aria-label="City and vehicle charts">
-        <Card className="analytics-chart-card">
-          <CardHeader title="City Analytics" subtitle="Trips and revenue by city (₹L)" />
-          <CardBody className="analytics-chart-body">
-            <ResponsiveContainer width="100%" height={260}>
-              <BarChart data={data.cityAnalytics} layout="vertical" barSize={18}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" horizontal={false} />
-                <XAxis type="number" tick={axisTick} axisLine={false} tickLine={false} />
-                <YAxis type="category" dataKey="city" tick={axisTick} axisLine={false} tickLine={false} width={80} />
-                <Tooltip contentStyle={chartTooltipStyle} />
-                <Legend wrapperStyle={{ fontSize: 12, color: '#64748b' }} iconType="circle" iconSize={8} />
-                <Bar dataKey="trips" name="Trips" fill="#2563eb" radius={[0, 6, 6, 0]} animationDuration={900} />
-                <Bar dataKey="revenue" name="Revenue (₹L)" fill="#93c5fd" radius={[0, 6, 6, 0]} animationDuration={900} />
-              </BarChart>
-            </ResponsiveContainer>
-          </CardBody>
-        </Card>
-
-        <Card className="analytics-chart-card">
-          <CardHeader title="Vehicle Analytics" subtitle="Trip distribution by vehicle type" />
-          <CardBody className="analytics-chart-body analytics-chart-body--pie">
-            <ResponsiveContainer width="100%" height={260}>
-              <PieChart>
-                <Pie
-                  data={data.vehicleAnalytics}
-                  dataKey="trips"
-                  nameKey="vehicle"
-                  cx="42%"
-                  cy="50%"
-                  innerRadius={58}
-                  outerRadius={88}
-                  paddingAngle={2}
-                  strokeWidth={0}
-                  animationDuration={900}
-                >
-                  {data.vehicleAnalytics.map((entry) => (
-                    <Cell key={entry.vehicle} fill={entry.fill} />
-                  ))}
-                </Pie>
-                <Tooltip contentStyle={chartTooltipStyle} formatter={(v) => [Number(v).toLocaleString('en-IN'), 'Trips']} />
-                <Legend layout="vertical" align="right" verticalAlign="middle" iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12, color: '#64748b' }} />
-              </PieChart>
-            </ResponsiveContainer>
-          </CardBody>
-        </Card>
-      </section>
-
-      <h2 className="analytics-section-title">Demand Heatmap</h2>
-      <Card className="analytics-heatmap-card">
-        <CardHeader title="Hourly Trip Grid" subtitle="Trips by day and hour — darker cells indicate higher demand" />
-        <CardBody>
-          <div className="analytics-heatmap" role="img" aria-label="Hourly trip heatmap grid">
-            <div className="analytics-heatmap__corner" />
-            {hours.map((h) => (
-              <div key={h} className="analytics-heatmap__hour">{h === 0 ? '12a' : h < 12 ? `${h}a` : h === 12 ? '12p' : `${h - 12}p`}</div>
-            ))}
-            {days.map((day) => (
-              <div key={day} className="analytics-heatmap__row">
-                <div className="analytics-heatmap__day">{day}</div>
-                {hours.map((hour) => {
-                  const cell = data.heatmapGrid.find((c) => c.day === day && c.hour === hour)
-                  const trips = cell?.trips ?? 0
-                  return (
-                    <div
-                      key={`${day}-${hour}`}
-                      className="analytics-heatmap__cell"
-                      style={{ background: heatColor(trips) }}
-                      title={`${day} ${hour}:00 — ${trips} trips`}
-                    />
-                  )
-                })}
-              </div>
-            ))}
-          </div>
-          <div className="analytics-heatmap__legend">
-            <span>Low</span>
-            <div className="analytics-heatmap__scale">
-              <span style={{ background: '#dbeafe' }} />
-              <span style={{ background: '#93c5fd' }} />
-              <span style={{ background: '#3b82f6' }} />
-              <span style={{ background: '#2563eb' }} />
-              <span style={{ background: '#1d4ed8' }} />
+      {/* Summary KPIs */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Card>
+          <CardContent className="pt-5">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Period Bookings</span>
+              <Route className="h-4 w-4 text-primary" />
             </div>
-            <span>High</span>
-          </div>
-        </CardBody>
-      </Card>
-
-      <h2 className="analytics-section-title">Routes & Cancellations</h2>
-      <section className="analytics-tables" aria-label="Routes and cancellation analysis">
+            <p className="mt-1 font-mono text-xl font-semibold">
+              {(overview?.bookings.period_total ?? 0).toLocaleString('en-IN')}
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              Completion: {overview?.bookings.completion_rate_pct ?? 0}%
+            </p>
+          </CardContent>
+        </Card>
         <Card>
-          <CardHeader title="Top Routes" subtitle="Highest volume corridors this month" />
-          <div className="analytics-table-wrap">
-            <table className="cy-table">
-              <thead>
-                <tr>
-                  <th>Route</th>
-                  <th>City</th>
-                  <th>Trips</th>
-                  <th>Avg fare</th>
-                  <th>Distance</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.topRoutes.map((route) => (
-                  <tr key={route.id}>
-                    <td>
-                      <div className="cy-table__primary">{route.from} → {route.to}</div>
-                      <div className="cy-table__secondary">{route.id}</div>
-                    </td>
-                    <td>{route.city}</td>
-                    <td className="cy-table__mono">{route.trips.toLocaleString('en-IN')}</td>
-                    <td className="cy-table__mono">{formatINR(route.avgFare)}</td>
-                    <td>{route.avgDistance}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <CardContent className="pt-5">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>
+                {financialsAuthorized ? 'Gross Completed Value' : 'Active Customers'}
+              </span>
+              <TrendingUp className="h-4 w-4 text-emerald-600" />
+            </div>
+            <p className="mt-1 font-mono text-xl font-semibold">
+              {financialsAuthorized && overview?.financials
+                ? formatINR(Number(overview.financials.gross_completed_booking_value))
+                : (overview?.customers.active_in_period ?? 0).toLocaleString('en-IN')}
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {financialsAuthorized && overview?.financials?.avg_completed_trip_value
+                ? `Avg trip: ${formatINR(Number(overview.financials.avg_completed_trip_value))}`
+                : 'Financial values restricted'}
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-5">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>New / Returning Customers</span>
+              <Users className="h-4 w-4 text-primary" />
+            </div>
+            <p className="mt-1 font-mono text-xl font-semibold">
+              {overview?.customers.new_in_period ?? 0} /{' '}
+              {overview?.customers.returning_in_period ?? 0}
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              With completed trips: {overview?.customers.with_completed_bookings ?? 0}
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-5">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Cancellations</span>
+              <CircleX className="h-4 w-4 text-destructive" />
+            </div>
+            <p className="mt-1 font-mono text-xl font-semibold">
+              {(overview?.bookings.cancelled ?? 0).toLocaleString('en-IN')}
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              Rate: {overview?.bookings.cancellation_rate_pct ?? 0}%
+            </p>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Trends Charts */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Booking Trends ({granularity})</CardTitle>
+            <CardDescription>Completed vs cancelled bookings in IST</CardDescription>
+          </CardHeader>
+          <CardContent className="h-64">
+            {trendData.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No bookings in selected range.</p>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={trendData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--cy-border)" />
+                  <XAxis dataKey="bucket" tick={axisTick} />
+                  <YAxis tick={axisTick} />
+                  <Tooltip contentStyle={chartTooltipStyle} />
+                  <Legend />
+                  <Bar dataKey="completed_bookings" name="Completed" fill="#10b981" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="cancelled_bookings" name="Cancelled" fill="#ef4444" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader title="Cancellation Analysis" subtitle="Breakdown by reason" />
-          <CardBody className="analytics-cancel-body">
-            <ResponsiveContainer width="100%" height={200}>
-              <PieChart>
-                <Pie
-                  data={data.cancellationAnalysis}
-                  dataKey="count"
-                  nameKey="reason"
-                  cx="50%"
-                  cy="50%"
-                  outerRadius={72}
-                  strokeWidth={0}
-                  animationDuration={900}
-                >
-                  {data.cancellationAnalysis.map((entry) => (
-                    <Cell key={entry.reason} fill={entry.fill} />
-                  ))}
-                </Pie>
-                <Tooltip contentStyle={chartTooltipStyle} />
-              </PieChart>
-            </ResponsiveContainer>
-            <ul className="analytics-cancel-list">
-              {data.cancellationAnalysis.map((item) => (
-                <li key={item.reason}>
-                  <span className="analytics-cancel-list__dot" style={{ background: item.fill }} />
-                  <span className="analytics-cancel-list__reason">{item.reason}</span>
-                  <span className="analytics-cancel-list__count">{item.count}</span>
-                  <span className="analytics-cancel-list__share">{item.share}%</span>
-                </li>
+        {financialsAuthorized ? (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-sm">Revenue &amp; Collections Trend ({granularity})</CardTitle>
+              <CardDescription>Gross booking value vs confirmed collections &amp; commission</CardDescription>
+            </CardHeader>
+            <CardContent className="h-64">
+              {trendData.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No financial data in selected range.</p>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={trendData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--cy-border)" />
+                    <XAxis dataKey="bucket" tick={axisTick} />
+                    <YAxis tick={axisTick} />
+                    <Tooltip contentStyle={chartTooltipStyle} />
+                    <Legend />
+                    <Area type="monotone" dataKey="gross_num" name="Gross Value" stroke="#2563eb" fill="#93c5fd" fillOpacity={0.35} />
+                    <Area type="monotone" dataKey="collections_num" name="Collections" stroke="#10b981" fill="#6ee7b7" fillOpacity={0.25} />
+                    <Area type="monotone" dataKey="commission_num" name="Commission" stroke="#6366f1" fill="#c7d2fe" fillOpacity={0.25} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              )}
+            </CardContent>
+          </Card>
+        ) : (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-sm">Peak Booking Hours (IST)</CardTitle>
+              <CardDescription>Hourly booking volume (00:00–23:00 IST)</CardDescription>
+            </CardHeader>
+            <CardContent className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={analytics?.booking_breakdown.peak_hours ?? []}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--cy-border)" />
+                  <XAxis dataKey="label" tick={axisTick} interval={3} />
+                  <YAxis tick={axisTick} />
+                  <Tooltip contentStyle={chartTooltipStyle} />
+                  <Bar dataKey="bookings" name="Bookings" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </CardContent>
+          </Card>
+        )}
+      </div>
+
+      {/* Peak Hours (when financials shown) + Demand Heatmap */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        {financialsAuthorized ? (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-sm">Peak Booking Hours (IST)</CardTitle>
+              <CardDescription>Actual ExtractHour(created_at) distribution</CardDescription>
+            </CardHeader>
+            <CardContent className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={analytics?.booking_breakdown.peak_hours ?? []}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--cy-border)" />
+                  <XAxis dataKey="label" tick={axisTick} interval={3} />
+                  <YAxis tick={axisTick} />
+                  <Tooltip contentStyle={chartTooltipStyle} />
+                  <Bar dataKey="bookings" name="Bookings" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </CardContent>
+          </Card>
+        ) : null}
+
+        <Card className={financialsAuthorized ? '' : 'lg:col-span-2'}>
+          <CardHeader>
+            <CardTitle className="text-sm">Demand Heatmap (Day × Hour IST)</CardTitle>
+            <CardDescription>Server-aggregated booking counts by weekday and hour</CardDescription>
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            <div className="min-w-[520px] space-y-1">
+              {HEAT_DAYS.map((day) => (
+                <div key={day} className="flex items-center gap-1">
+                  <span className="w-8 text-[10px] text-muted-foreground">{day}</span>
+                  <div className="grid flex-1 grid-cols-24 gap-0.5">
+                    {Array.from({ length: 24 }, (_, hr) => {
+                      const val = heatLookup.get(`${day}:${hr}`) ?? 0
+                      return (
+                        <div
+                          key={hr}
+                          title={`${day} ${String(hr).padStart(2, '0')}:00 IST — ${val} bookings`}
+                          className="h-4 rounded-[2px]"
+                          style={{ backgroundColor: heatColor(val) }}
+                        />
+                      )
+                    })}
+                  </div>
+                </div>
               ))}
-            </ul>
-          </CardBody>
+            </div>
+          </CardContent>
         </Card>
-      </section>
+      </div>
+
+      {/* Top Drivers, Geographical Zones, and Cancellations */}
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Top Drivers</CardTitle>
+            <CardDescription>By completed trips &amp; weighted rating</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {(analytics?.driver_analytics.top_drivers ?? []).length === 0 ? (
+              <p className="text-xs text-muted-foreground">No completed driver trips in range.</p>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Driver</TableHead>
+                    <TableHead className="text-right">Trips</TableHead>
+                    <TableHead className="text-right">Rating</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {analytics?.driver_analytics.top_drivers.slice(0, 8).map((d) => (
+                    <TableRow key={d.driver_id}>
+                      <TableCell className="text-xs font-medium">{d.name}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{d.completed_trips}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">
+                        {d.rating_count > 0 ? `${d.rating_avg.toFixed(2)} (${d.rating_count})` : '—'}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Service Zones</CardTitle>
+            <CardDescription>Actual zone attribution (unassigned shown explicitly)</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {(analytics?.geographical_analytics.service_zones ?? []).length === 0 ? (
+              <p className="text-xs text-muted-foreground">No zone data in range.</p>
+            ) : (
+              analytics?.geographical_analytics.service_zones.map((z, idx) => (
+                <div
+                  key={z.service_zone_id ?? `unassigned-${idx}`}
+                  className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-xs"
+                >
+                  <div>
+                    <p className="font-medium">{z.zone_name}</p>
+                    <p className="text-[11px] text-muted-foreground">{z.city}</p>
+                  </div>
+                  <Badge variant="outline">
+                    {z.completed_trips}/{z.total_trips}
+                  </Badge>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Cancellation Breakdown</CardTitle>
+            <CardDescription>Actual actor state and recorded reason</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {(analytics?.cancellation_analytics.reasons ?? []).length === 0 ? (
+              <p className="text-xs text-muted-foreground">No cancellations in range.</p>
+            ) : (
+              analytics?.cancellation_analytics.reasons.map((r, idx) => (
+                <div
+                  key={`${r.actor_state}-${r.reason}-${idx}`}
+                  className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-xs"
+                >
+                  <div>
+                    <p className="font-medium">{r.reason}</p>
+                    <p className="text-[11px] text-muted-foreground">{r.actor_state}</p>
+                  </div>
+                  <Badge variant="outline">{r.count}</Badge>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+      </div>
     </div>
   )
 }

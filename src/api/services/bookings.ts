@@ -1,4 +1,4 @@
-import { api, unwrapList } from '../client'
+import { api, fetchAllPages, unwrapList } from '../client'
 import { cachedQuery } from '../../lib/queryCache'
 import type { Booking } from '../types'
 
@@ -26,24 +26,15 @@ export async function listBookings(params?: Record<string, string | number>): Pr
 
 export async function listAllBookings(): Promise<Booking[]> {
   return cachedQuery('GET:/bookings:all-pages', async () => {
-    const collected: Booking[] = []
-    const seen = new Set<string>()
-    const pageSize = 200
-    for (let page = 1; page <= 50; page += 1) {
-      const { data } = await api.get('/bookings/', { params: { page, page_size: pageSize } })
-      const chunk = unwrapList<Booking>(data).map(normalizeBooking)
-      for (const booking of chunk) {
-        if (seen.has(booking.id)) continue
-        seen.add(booking.id)
-        collected.push(booking)
-      }
-      const next =
-        data && typeof data === 'object' && !Array.isArray(data)
-          ? (data as { next?: string | null }).next
-          : null
-      if (!next || chunk.length === 0) break
-    }
-    return collected
+    const rows = await fetchAllPages<Booking>(
+      '/bookings/',
+      { page_size: 200 },
+      (value): value is Booking => typeof value === 'object' && value !== null &&
+        'id' in value && typeof value.id === 'string' &&
+        'state' in value && typeof value.state === 'string',
+      (booking) => booking.id,
+    )
+    return rows.map(normalizeBooking)
   })
 }
 

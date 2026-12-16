@@ -4,7 +4,7 @@ import { ArrowRight, CheckCircle2, IndianRupee, Milestone, Navigation, Pencil, P
 import { PageHeader } from '../components/PageHeader'
 import { Button, Card, CardBody, CardHeader, EmptyState, Skeleton } from '../components/ui'
 import { PermissionBanner } from '../components/PermissionBanner'
-import { useToast } from '../components/Toast'
+import { notify as toast } from '@/lib/notify'
 import { useAdminLanguage } from '../i18n/LanguageContext'
 import { useAuth } from '../context/AuthContext'
 import { useAsyncData } from '../hooks/useAsyncData'
@@ -278,9 +278,8 @@ function RateInputs({
 
 export default function Pricing() {
   const { t } = useAdminLanguage()
-  const { isAdmin, user } = useAuth()
-  const { toast } = useToast()
-  const canEdit = isAdmin
+  const { hasPermission, user } = useAuth()
+  const canEdit = hasPermission('pricing.edit')
 
   const { data: categories, loading: catLoading, error: catError, refetch: refetchCat, setData: setCategories } =
     useAsyncData(listVehicleCategories, [])

@@ -1,379 +1,448 @@
 import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
+  CheckCircle2,
+  Clock,
   Download,
-  Filter,
   IndianRupee,
-  Wallet,
-  ArrowDownLeft,
-  ArrowUpRight,
-  Percent,
   RotateCcw,
-  CreditCard,
+  XCircle,
 } from 'lucide-react'
-import KpiCard from '../components/KpiCard'
-import { PageHeader, Pagination } from '../components/PageHeader'
-import { ConfirmDialog, SidePanel } from '../components/ConfirmDialog'
-import { useToast } from '../components/Toast'
-import { useAdminLanguage } from '../i18n/LanguageContext'
+import { toast } from 'sonner'
+import { SidePanel } from '@/components/ConfirmDialog'
+import { StatCard } from '@/components/dashboard/StatCard'
+import { DataTable, type DataTableColumn } from '@/components/shared/DataTable'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { SearchInput } from '@/components/shared/SearchInput'
+import { StatusBadge } from '@/components/shared/StatusBadge'
+import { TableToolbar } from '@/components/shared/TableToolbar'
+import { Button } from '@/components/ui/button'
 import {
-  Button,
-  Card,
-  EmptyState,
-  SearchInput,
-  Skeleton,
-  StatusPill,
-} from '../components/ui'
-import { useAsyncData } from '../hooks/useAsyncData'
-import { exportCsv, formatINR, formatINRCompact, paginate } from '../lib/utils'
-import {
-  fetchPayments,
-  paymentMethods,
-  transactionStatuses,
-  transactionTypes,
-  type Transaction,
-} from '../data/paymentsData'
-import './Payments.css'
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { useAuth } from '@/context/AuthContext'
+import { useAdminLanguage } from '@/i18n/LanguageContext'
+import { useAsyncData } from '@/hooks/useAsyncData'
+import { exportCsv, formatINR, formatINRCompact } from '@/lib/utils'
+import { listPayments, type PaymentApiRecord } from '@/api/services/ops'
 
-const PAGE_SIZE = 8
+const PAGE_SIZE = 20
 
-function PaymentsSkeleton() {
-  return (
-    <div className="payments cy-page" aria-busy="true">
-      <Skeleton variant="title" style={{ width: 240, marginBottom: 8 }} />
-      <Skeleton variant="text" style={{ width: 380, marginBottom: 20 }} />
-      <div className="cy-skeleton-grid cy-skeleton-grid--kpis">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <Skeleton key={i} variant="card" />
-        ))}
-      </div>
-      <div className="cy-table-card" style={{ marginTop: 20 }}>
-        {Array.from({ length: 6 }).map((_, i) => (
-          <div key={i} className="cy-skeleton--row">
-            <Skeleton variant="text" style={{ width: '100%' }} />
-          </div>
-        ))}
-      </div>
-    </div>
-  )
+const STATUS_FILTERS = ['All Status', 'success', 'pending', 'failed'] as const
+const METHOD_FILTERS = ['All Methods', 'upi', 'card', 'cash', 'wallet'] as const
+
+function formatDateTime(iso?: string) {
+  if (!iso) return '—'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return '—'
+  return new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date)
+}
+
+function statusLabel(raw: string): { label: string; tone: string } {
+  switch (raw.toLowerCase()) {
+    case 'success':
+      return { label: 'Success', tone: 'completed' }
+    case 'pending':
+      return { label: 'Pending', tone: 'pending' }
+    case 'failed':
+      return { label: 'Failed', tone: 'failed' }
+    default:
+      return { label: raw || 'Unknown', tone: 'outline' }
+  }
 }
 
 export default function Payments() {
   const { t } = useAdminLanguage()
-  const { data, loading, error } = useAsyncData(fetchPayments, [])
-  const { toast } = useToast()
+  const { hasPermission } = useAuth()
+  const navigate = useNavigate()
   const [search, setSearch] = useState('')
-  const [typeFilter, setTypeFilter] = useState<(typeof transactionTypes)[number]>('All Types')
-  const [statusFilter, setStatusFilter] = useState<(typeof transactionStatuses)[number]>('All Status')
-  const [methodFilter, setMethodFilter] = useState<(typeof paymentMethods)[number]>('All Methods')
+  const [statusFilter, setStatusFilter] = useState<(typeof STATUS_FILTERS)[number]>('All Status')
+  const [methodFilter, setMethodFilter] = useState<(typeof METHOD_FILTERS)[number]>('All Methods')
   const [page, setPage] = useState(1)
-  const [selected, setSelected] = useState<Transaction | null>(null)
+  const [selected, setSelected] = useState<PaymentApiRecord | null>(null)
   const [panelOpen, setPanelOpen] = useState(false)
-  const [confirmOpen, setConfirmOpen] = useState(false)
 
-  const filtered = useMemo(() => {
-    if (!data) return []
-    const q = search.trim().toLowerCase()
-    return data.transactions.filter((txn) => {
-      const matchesSearch =
-        !q ||
-        txn.id.toLowerCase().includes(q) ||
-        txn.party.toLowerCase().includes(q) ||
-        txn.type.toLowerCase().includes(q) ||
-        (txn.reference?.toLowerCase().includes(q) ?? false)
-
-      const matchesType = typeFilter === 'All Types' || txn.type === typeFilter
-      const matchesStatus = statusFilter === 'All Status' || txn.status === statusFilter
-      const matchesMethod = methodFilter === 'All Methods' || txn.method === methodFilter
-
-      return matchesSearch && matchesType && matchesStatus && matchesMethod
-    })
-  }, [data, search, typeFilter, statusFilter, methodFilter])
-
-  const paged = useMemo(
-    () => paginate(filtered, page, PAGE_SIZE),
-    [filtered, page],
+  const { data, loading, error, refetch } = useAsyncData(
+    () =>
+      listPayments({
+        page,
+        page_size: PAGE_SIZE,
+        status: statusFilter !== 'All Status' ? statusFilter : undefined,
+        method: methodFilter !== 'All Methods' ? methodFilter : undefined,
+        search: search.trim() || undefined,
+      }),
+    [page, statusFilter, methodFilter, search],
   )
 
-  const openTxn = (txn: Transaction) => {
-    setSelected(txn)
+  const rows = useMemo(() => data?.results ?? [], [data])
+  const totalCount = data?.count ?? 0
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE))
+
+  const kpis = useMemo(() => {
+    let collected = 0
+    let pendingAmount = 0
+    let failedCount = 0
+    let refunded = 0
+    for (const p of rows) {
+      const amt = Number.parseFloat(String(p.amount ?? '0')) || 0
+      const refAmt = Number.parseFloat(String(p.refunded_amount ?? '0')) || 0
+      if (p.status === 'success') collected += amt
+      else if (p.status === 'pending') pendingAmount += amt
+      else if (p.status === 'failed') failedCount += 1
+      refunded += refAmt
+    }
+    return { collected, pendingAmount, failedCount, refunded }
+  }, [rows])
+
+  const openPayment = (row: PaymentApiRecord) => {
+    setSelected(row)
     setPanelOpen(true)
   }
 
   const handleExport = () => {
-    if (!data) return
     exportCsv(
       'carryoo-payments.csv',
-      ['ID', 'Type', 'Party', 'Amount', 'Method', 'Status', 'Time', 'Date'],
-      filtered.map((t) => [t.id, t.type, t.party, t.amount, t.method, t.status, t.time, t.date]),
+      [
+        'Payment ID',
+        'Booking Ref',
+        'Customer',
+        'Method',
+        'Provider',
+        'Amount',
+        'Status',
+        'Provider Ref',
+        'Refunded Amount',
+        'Created At',
+      ],
+      rows.map((row) => [
+        row.id,
+        row.booking_reference,
+        row.customer_name || row.customer_phone || row.customer,
+        row.method,
+        row.provider,
+        row.amount,
+        row.status,
+        row.transaction_ref,
+        row.refunded_amount ?? '0.00',
+        row.created_at,
+      ]),
     )
-    toast({ title: 'Export complete', description: `${filtered.length} transactions exported`, tone: 'success' })
+    toast.success('Export complete', { description: `${rows.length} payment records exported` })
   }
 
   const clearFilters = () => {
     setSearch('')
-    setTypeFilter('All Types')
     setStatusFilter('All Status')
     setMethodFilter('All Methods')
     setPage(1)
   }
 
-  if (loading) return <PaymentsSkeleton />
-
-  if (error || !data) {
-    return (
-      <Card>
-        <EmptyState
-          icon={<CreditCard size={24} strokeWidth={1.75} />}
-          title="Unable to load payments"
-          description={error ?? 'Could not fetch payment data.'}
-          action={
-            <Button variant="primary" onClick={() => window.location.reload()}>
-              Retry
-            </Button>
+  const columns: DataTableColumn<PaymentApiRecord>[] = useMemo(
+    () => [
+      {
+        key: 'id',
+        header: 'Payment ID',
+        render: (row) => (
+          <span className="font-mono text-xs font-medium text-primary whitespace-nowrap">
+            {row.id.slice(0, 8).toUpperCase()}
+          </span>
+        ),
+      },
+      {
+        key: 'booking',
+        header: 'Booking',
+        render: (row) => (
+          <span className="font-mono text-xs font-medium text-foreground whitespace-nowrap">
+            {row.booking_reference}
+          </span>
+        ),
+      },
+      {
+        key: 'customer',
+        header: 'Customer',
+        render: (row) => (
+          <div className="min-w-0">
+            <p className="truncate font-medium text-foreground">
+              {row.customer_name || row.customer_phone || '—'}
+            </p>
+            {row.customer_name && row.customer_phone ? (
+              <p className="text-xs text-muted-foreground">{row.customer_phone}</p>
+            ) : null}
+          </div>
+        ),
+      },
+      {
+        key: 'method',
+        header: 'Method / Provider',
+        render: (row) => (
+          <div className="whitespace-nowrap">
+            <span className="text-xs font-semibold uppercase text-foreground">{row.method}</span>
+            <span className="ml-1.5 text-xs text-muted-foreground">· {row.provider}</span>
+          </div>
+        ),
+      },
+      {
+        key: 'amount',
+        header: 'Amount',
+        align: 'right',
+        render: (row) => (
+          <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+            {formatINR(Number.parseFloat(String(row.amount ?? '0')) || 0)}
+          </span>
+        ),
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        render: (row) => {
+          const st = statusLabel(row.status)
+          return <StatusBadge status={st.label} tone={st.tone} />
+        },
+      },
+      {
+        key: 'ref',
+        header: 'Provider Ref',
+        render: (row) => (
+          <span className="font-mono text-xs text-muted-foreground whitespace-nowrap">
+            {row.transaction_ref || '—'}
+          </span>
+        ),
+      },
+      {
+        key: 'refund',
+        header: 'Refund',
+        render: (row) => {
+          const refunded = Number.parseFloat(String(row.refunded_amount ?? '0')) || 0
+          if (refunded <= 0 && !row.refund_status) {
+            return <span className="text-xs text-muted-foreground">—</span>
           }
-        />
-      </Card>
-    )
-  }
-
-  const { summary } = data
+          return (
+            <span className="text-xs font-medium text-foreground whitespace-nowrap">
+              {formatINR(refunded)} {row.refund_status ? `(${row.refund_status})` : ''}
+            </span>
+          )
+        },
+      },
+      {
+        key: 'date',
+        header: 'Date',
+        render: (row) => (
+          <span className="text-xs text-muted-foreground whitespace-nowrap">
+            {formatDateTime(row.created_at)}
+          </span>
+        ),
+      },
+    ],
+    [],
+  )
 
   return (
-    <div className="payments cy-page">
+    <div className="space-y-6">
       <PageHeader
-        title={t('pages.payments.title')}
-        subtitle={t('pages.payments.subtitle')}
+        title={t('payments.title')}
+        subtitle={t('payments.subtitle')}
         crumbs={[
           { label: 'Dashboard', to: '/' },
           { label: 'Finance' },
           { label: 'Payments' },
         ]}
         actions={
-          <Button variant="secondary" onClick={handleExport}>
-            <Download size={16} strokeWidth={1.75} />
-            Export
-          </Button>
+          <div className="flex items-center gap-2">
+            {hasPermission('payouts.view') ? (
+              <Button variant="outline" size="sm" onClick={() => navigate('/wallet')}>
+                Manage Driver Payouts
+              </Button>
+            ) : null}
+            <Button variant="outline" size="sm" onClick={handleExport} disabled={rows.length === 0}>
+              <Download className="h-3.5 w-3.5" />
+              Export
+            </Button>
+          </div>
         }
       />
 
-      <section className="payments__kpis" aria-label="Payment KPIs">
-        <KpiCard
-          title="Daily Revenue"
-          value={formatINRCompact(summary.daily)}
-          growth={8.7}
-          icon={IndianRupee}
-          sparkline={[62, 68, 71, 74, 78, 82, 85, 88]}
-          accent="var(--cy-primary)"
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="Payment KPIs">
+        <StatCard
+          title="Collected (Page)"
+          value={formatINRCompact(kpis.collected)}
+          icon={CheckCircle2}
+          accent="#22c55e"
         />
-        <KpiCard
-          title="Weekly Revenue"
-          value={formatINRCompact(summary.weekly)}
-          growth={6.2}
-          icon={IndianRupee}
-          sparkline={[520, 540, 558, 572, 590, 610, 628]}
-          accent="var(--cy-info)"
+        <StatCard
+          title="Pending (Page)"
+          value={formatINRCompact(kpis.pendingAmount)}
+          icon={Clock}
+          accent="#f59e0b"
         />
-        <KpiCard
-          title="Monthly Revenue"
-          value={formatINRCompact(summary.monthly)}
-          growth={11.4}
-          icon={IndianRupee}
-          sparkline={[720, 740, 780, 810, 840, 870, 894]}
-          accent="#0ea5e9"
+        <StatCard
+          title="Failed Payments (Page)"
+          value={String(kpis.failedCount)}
+          icon={XCircle}
+          accent="#ef4444"
         />
-        <KpiCard
-          title="Driver Payouts"
-          value={formatINRCompact(summary.driverPayouts)}
-          growth={4.8}
-          icon={Wallet}
-          sparkline={[160, 168, 172, 176, 180, 182, 185]}
-          accent="var(--cy-success)"
-        />
-        <KpiCard
-          title="Pending Withdrawals"
-          value={formatINRCompact(summary.pendingWithdrawals)}
-          growth={-3.2}
-          icon={ArrowUpRight}
-          sparkline={[38, 36, 35, 34, 35, 34, 34]}
-          accent="var(--cy-warning)"
-        />
-        <KpiCard
-          title="Refunds"
-          value={formatINRCompact(summary.refunds)}
-          growth={-5.6}
+        <StatCard
+          title="Refunded (Page)"
+          value={formatINRCompact(kpis.refunded)}
           icon={RotateCcw}
-          sparkline={[6.2, 5.8, 5.5, 5.2, 5.0, 4.9, 4.86]}
-          accent="var(--cy-danger)"
-        />
-        <KpiCard
-          title="Commissions"
-          value={formatINRCompact(summary.commissions)}
-          growth={7.1}
-          icon={Percent}
-          sparkline={[38, 40, 41, 42, 43, 44, 45]}
-          accent="#475569"
+          accent="#0284c7"
         />
       </section>
 
-      <div className="cy-page__toolbar">
-        <div className="cy-page__toolbar-left">
-          <SearchInput
-            value={search}
-            onChange={(v) => { setSearch(v); setPage(1) }}
-            placeholder="Search transactions, parties, references…"
-            className="payments-search"
-            aria-label="Search transactions"
-          />
-          <div className="cy-page__filters">
-            <span className="cy-page__filters-label">
-              <Filter size={14} strokeWidth={1.75} aria-hidden /> Filters
-            </span>
-            <select
-              className="cy-select"
-              value={typeFilter}
-              onChange={(e) => { setTypeFilter(e.target.value as typeof typeFilter); setPage(1) }}
-              aria-label="Filter by type"
-            >
-              {transactionTypes.map((t) => (
-                <option key={t} value={t}>{t}</option>
+      <TableToolbar>
+        <SearchInput
+          value={search}
+          onChange={(v) => {
+            setSearch(v)
+            setPage(1)
+          }}
+          placeholder="Search provider ref, booking ID, customer phone…"
+          ariaLabel="Search payments"
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            value={statusFilter}
+            onValueChange={(v) => {
+              setStatusFilter(v as (typeof STATUS_FILTERS)[number])
+              setPage(1)
+            }}
+          >
+            <SelectTrigger className="w-[150px]" aria-label="Filter by status">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {STATUS_FILTERS.map((s) => (
+                <SelectItem key={s} value={s}>
+                  {s === 'All Status' ? s : s.toUpperCase()}
+                </SelectItem>
               ))}
-            </select>
-            <select
-              className="cy-select"
-              value={statusFilter}
-              onChange={(e) => { setStatusFilter(e.target.value as typeof statusFilter); setPage(1) }}
-              aria-label="Filter by status"
-            >
-              {transactionStatuses.map((s) => (
-                <option key={s} value={s}>{s}</option>
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={methodFilter}
+            onValueChange={(v) => {
+              setMethodFilter(v as (typeof METHOD_FILTERS)[number])
+              setPage(1)
+            }}
+          >
+            <SelectTrigger className="w-[150px]" aria-label="Filter by method">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {METHOD_FILTERS.map((m) => (
+                <SelectItem key={m} value={m}>
+                  {m === 'All Methods' ? m : m.toUpperCase()}
+                </SelectItem>
               ))}
-            </select>
-            <select
-              className="cy-select"
-              value={methodFilter}
-              onChange={(e) => { setMethodFilter(e.target.value as typeof methodFilter); setPage(1) }}
-              aria-label="Filter by method"
-            >
-              {paymentMethods.map((m) => (
-                <option key={m} value={m}>{m}</option>
-              ))}
-            </select>
-          </div>
+            </SelectContent>
+          </Select>
         </div>
-      </div>
+      </TableToolbar>
 
-      <div className="cy-page__meta">
-        <span>
-          Showing <strong>{filtered.length}</strong> of {data.transactions.length} transactions
-        </span>
-      </div>
-
-      <div className="cy-table-card">
-        {filtered.length === 0 ? (
-          <EmptyState
-            icon={<ArrowDownLeft size={24} strokeWidth={1.75} />}
-            title="No transactions found"
-            description="Adjust search or filters to find payment records."
-            action={<Button variant="secondary" onClick={clearFilters}>Clear filters</Button>}
-          />
-        ) : (
-          <>
-            <div className="cy-table-wrap">
-              <table className="cy-table payments-table">
-                <thead>
-                  <tr>
-                    <th>Transaction ID</th>
-                    <th>Type</th>
-                    <th>Party</th>
-                    <th>Amount</th>
-                    <th>Method</th>
-                    <th>Status</th>
-                    <th>Time</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {paged.items.map((txn) => (
-                    <tr
-                      key={txn.id}
-                      className="cy-table__row"
-                      onClick={() => openTxn(txn)}
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          openTxn(txn)
-                        }
-                      }}
-                    >
-                      <td className="cy-table__mono cy-table__link">{txn.id}</td>
-                      <td>{txn.type}</td>
-                      <td>
-                        <div className="cy-table__primary">{txn.party}</div>
-                        {txn.city ? <div className="cy-table__secondary">{txn.city}</div> : null}
-                      </td>
-                      <td className="cy-table__mono payments-amount">{formatINR(txn.amount)}</td>
-                      <td>{txn.method}</td>
-                      <td><StatusPill status={txn.status} /></td>
-                      <td>
-                        <div className="cy-table__primary">{txn.time}</div>
-                        <div className="cy-table__secondary">{txn.date}</div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <Pagination
-              page={paged.page}
-              totalPages={paged.totalPages}
-              total={paged.total}
-              pageSize={PAGE_SIZE}
-              onPageChange={setPage}
-            />
-          </>
-        )}
-      </div>
+      <DataTable
+        columns={columns}
+        data={rows}
+        loading={loading}
+        error={error}
+        onRetry={refetch}
+        getRowKey={(row) => row.id}
+        onRowClick={openPayment}
+        emptyTitle="No payment records match"
+        emptyDescription="Try clearing search or filter criteria."
+        emptyAction={
+          <Button variant="outline" size="sm" onClick={clearFilters}>
+            Reset filters
+          </Button>
+        }
+        pagination={{
+          page,
+          totalPages,
+          total: totalCount,
+          pageSize: PAGE_SIZE,
+          onPageChange: setPage,
+        }}
+      />
 
       <SidePanel
         open={panelOpen}
-        title={selected?.id ?? 'Transaction'}
+        title={selected ? `Payment ${selected.id.slice(0, 8).toUpperCase()}` : 'Payment'}
         onClose={() => setPanelOpen(false)}
       >
         {selected ? (
-          <div className="payments__panel">
-            <dl className="payments__panel-dl">
-              <div><dt>Type</dt><dd>{selected.type}</dd></div>
-              <div><dt>Party</dt><dd>{selected.party}</dd></div>
-              <div><dt>Amount</dt><dd className="payments-amount">{formatINR(selected.amount)}</dd></div>
-              <div><dt>Method</dt><dd>{selected.method}</dd></div>
-              <div><dt>Status</dt><dd><StatusPill status={selected.status} /></dd></div>
-              <div><dt>Reference</dt><dd className="cy-table__mono">{selected.reference ?? '—'}</dd></div>
-              <div><dt>City</dt><dd>{selected.city ?? '—'}</dd></div>
-              <div><dt>Timestamp</dt><dd>{selected.date}, {selected.time}</dd></div>
+          <div className="space-y-5">
+            <div className="flex flex-col gap-1 rounded-xl border border-border bg-muted/40 p-4">
+              <span className="text-xs font-medium text-muted-foreground">Payment Amount</span>
+              <span className="flex items-center gap-1 text-2xl font-bold tabular-nums text-foreground">
+                <IndianRupee className="h-5 w-5 text-muted-foreground" />
+                {formatINR(Number.parseFloat(String(selected.amount ?? '0')) || 0).replace('₹', '')}
+              </span>
+            </div>
+
+            <dl className="divide-y divide-border rounded-xl border border-border bg-card">
+              <div className="flex items-center justify-between px-4 py-3 text-sm">
+                <dt className="text-muted-foreground">Booking Reference</dt>
+                <dd className="font-mono text-xs font-medium text-foreground">
+                  {selected.booking_reference}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3 text-sm">
+                <dt className="text-muted-foreground">Customer</dt>
+                <dd className="font-medium text-foreground">
+                  {selected.customer_name || selected.customer_phone || '—'}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3 text-sm">
+                <dt className="text-muted-foreground">Method</dt>
+                <dd className="font-medium uppercase text-foreground">{selected.method}</dd>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3 text-sm">
+                <dt className="text-muted-foreground">Provider</dt>
+                <dd className="font-medium capitalize text-foreground">{selected.provider}</dd>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3 text-sm">
+                <dt className="text-muted-foreground">Status</dt>
+                <dd>
+                  <StatusBadge
+                    status={statusLabel(selected.status).label}
+                    tone={statusLabel(selected.status).tone}
+                  />
+                </dd>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3 text-sm">
+                <dt className="text-muted-foreground">Provider Reference</dt>
+                <dd className="font-mono text-xs text-foreground">
+                  {selected.transaction_ref || '—'}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3 text-sm">
+                <dt className="text-muted-foreground">Refunded Amount</dt>
+                <dd className="font-mono text-xs text-foreground">
+                  {formatINR(Number.parseFloat(String(selected.refunded_amount ?? '0')) || 0)}
+                  {selected.refund_status ? ` (${selected.refund_status})` : ''}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3 text-sm">
+                <dt className="text-muted-foreground">Created At</dt>
+                <dd className="text-xs text-foreground">{formatDateTime(selected.created_at)}</dd>
+              </div>
             </dl>
-            {selected.status === 'Pending' || selected.status === 'Processing' ? (
-              <Button variant="primary" onClick={() => setConfirmOpen(true)}>
-                Approve Transaction
-              </Button>
-            ) : null}
+
+            <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              Customer payments are reconciled exclusively via authorized provider webhooks.
+            </p>
           </div>
         ) : null}
       </SidePanel>
-
-      <ConfirmDialog
-        open={confirmOpen}
-        title="Approve transaction?"
-        description={`Confirm approval of ${selected ? formatINR(selected.amount) : ''} for ${selected?.party ?? 'this party'}.`}
-        confirmLabel="Approve"
-        onConfirm={() =>
-          toast({
-            title: 'Transaction approved',
-            description: `${selected?.id} marked as completed`,
-            tone: 'success',
-          })
-        }
-        onClose={() => setConfirmOpen(false)}
-      />
     </div>
   )
 }

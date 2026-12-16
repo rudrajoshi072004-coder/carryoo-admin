@@ -25,7 +25,7 @@ import {
 } from 'lucide-react'
 import { ConfirmDialog, SidePanel } from '../components/ConfirmDialog'
 import { PageHeader, Pagination } from '../components/PageHeader'
-import { useToast } from '../components/Toast'
+import { notify as toast } from '@/lib/notify'
 import { useAdminLanguage } from '../i18n/LanguageContext'
 import {
   Button,
@@ -58,6 +58,7 @@ const PAGE_SIZE = 8
 const statusTone: Record<CustomerStatus, string> = {
   Active: 'completed',
   Inactive: 'offline',
+  Suspended: 'warning',
   Blocked: 'cancelled',
 }
 
@@ -611,7 +612,6 @@ function flaggedRowToCustomer(row: FlaggedCustomerRow): Customer {
 
 export default function Customers() {
   const { t } = useAdminLanguage()
-  const { toast } = useToast()
 
   // View state: 'all' = all customers, 'flagged' = abuse flags
   const [activeView, setActiveView] = useState<'all' | 'flagged'>('all')
@@ -1365,9 +1365,15 @@ export default function Customers() {
             customer={selected}
             onFlagAction={(flagId, action) => handleFlagActionClick(flagId, action, selected.name)}
             onBlockChanged={(blocked, reason) => {
-              setSelected((current) =>
-                current ? { ...current, status: blocked ? 'Blocked' : 'Active', blockReason: reason } : current,
-              )
+              setSelected((current) => {
+                if (!current) return current
+                const nextStatus: CustomerStatus = blocked
+                  ? 'Blocked'
+                  : current.isTemporarilySuspended
+                    ? 'Suspended'
+                    : 'Active'
+                return { ...current, status: nextStatus, blockReason: reason }
+              })
               void refetchCustomers()
             }}
           />

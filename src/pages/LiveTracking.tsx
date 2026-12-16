@@ -1,54 +1,49 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { MapPin, RefreshCw, Truck, ExternalLink } from 'lucide-react'
+import { SidePanel } from '@/components/ConfirmDialog'
+import LiveMap from '@/components/LiveMap'
+import { EmptyState, ErrorState } from '@/components/shared/EmptyState'
+import { DashboardSkeleton } from '@/components/shared/LoadingSkeleton'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { StatusBadge } from '@/components/shared/StatusBadge'
+import { TableToolbar } from '@/components/shared/TableToolbar'
+import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Button } from '@/components/ui/button'
 import {
-  Filter,
-  MapPin,
-  Radio,
-  RefreshCw,
-  Truck,
-  ExternalLink,
-} from 'lucide-react'
-import { PageHeader } from '../components/PageHeader'
-import { useAdminLanguage } from '../i18n/LanguageContext'
-import { SidePanel } from '../components/ConfirmDialog'
-import LiveMap from '../components/LiveMap'
-import {
-  Button,
   Card,
-  CardBody,
+  CardContent,
+  CardDescription,
   CardHeader,
-  EmptyState,
-  Skeleton,
-  StatusPill,
-} from '../components/ui'
-import { useAsyncData } from '../hooks/useAsyncData'
-import { customerVehicleLabel, matchesCustomerVehicleFilter, type CustomerAppVehicleFilter } from '../lib/customerVehicles'
-import { formatCoords, googleMapsUrl } from '../lib/geo'
+  CardTitle,
+} from '@/components/ui/card'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { useAdminLanguage } from '@/i18n/LanguageContext'
+import { useAsyncData } from '@/hooks/useAsyncData'
+import {
+  customerVehicleLabel,
+  matchesCustomerVehicleFilter,
+  type CustomerAppVehicleFilter,
+} from '@/lib/customerVehicles'
+import { formatCoords, googleMapsUrl } from '@/lib/geo'
 import {
   fetchLiveTracking,
   liveTrackingVehicles,
   type LiveDriver,
   type LiveDriverStatus,
-} from '../data/liveTrackingData'
+} from '@/data/liveTrackingData'
 import './LiveTracking.css'
 
 function statusColor(status: LiveDriverStatus) {
-  if (status === 'Online') return 'var(--cy-success)'
-  if (status === 'Busy') return 'var(--cy-warning)'
-  return 'var(--cy-text-muted)'
-}
-
-function LiveTrackingSkeleton() {
-  return (
-    <div className="live-tracking cy-page" aria-busy="true">
-      <Skeleton variant="title" style={{ width: 280, marginBottom: 8 }} />
-      <Skeleton variant="text" style={{ width: 420, marginBottom: 20 }} />
-      <div className="live-tracking__layout">
-        <Skeleton variant="card" className="live-tracking__map-skeleton" />
-        <Skeleton variant="card" className="live-tracking__list-skeleton" />
-      </div>
-    </div>
-  )
+  if (status === 'Online') return '#22c55e'
+  if (status === 'Busy') return '#f59e0b'
+  return '#64748b'
 }
 
 export default function LiveTracking() {
@@ -56,9 +51,11 @@ export default function LiveTracking() {
   const [params, setParams] = useSearchParams()
   const { data, loading, error, refetch } = useAsyncData(fetchLiveTracking, [])
   const [statusFilter, setStatusFilter] = useState<'Active now' | 'Online' | 'Busy' | 'All Status'>(
-    params.get('filter') === 'active' ? 'Active now' : 'Active now',
+    'Active now',
   )
-  const [vehicleFilter, setVehicleFilter] = useState<CustomerAppVehicleFilter>(liveTrackingVehicles[0])
+  const [vehicleFilter, setVehicleFilter] = useState<CustomerAppVehicleFilter>(
+    liveTrackingVehicles[0],
+  )
   const [selected, setSelected] = useState<LiveDriver | null>(null)
   const [panelOpen, setPanelOpen] = useState(false)
 
@@ -69,6 +66,7 @@ export default function LiveTracking() {
     return () => window.clearInterval(timer)
   }, [refetch])
 
+  const selectedId = selected?.id ?? null
   useEffect(() => {
     if (!data) return
     const focusId = params.get('driver')
@@ -80,11 +78,11 @@ export default function LiveTracking() {
         return
       }
     }
-    if (selected) {
-      const next = data.drivers.find((driver) => driver.id === selected.id)
+    if (selectedId) {
+      const next = data.drivers.find((driver) => driver.id === selectedId)
       if (next) setSelected(next)
     }
-  }, [data, params])
+  }, [data, params, selectedId])
 
   const filtered = useMemo(() => {
     if (!data) return []
@@ -107,29 +105,37 @@ export default function LiveTracking() {
     setParams(next, { replace: true })
   }
 
-  if (loading && !data) return <LiveTrackingSkeleton />
+  if (loading && !data) {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title={t('pages.live.title')}
+          subtitle="Loading live driver locations…"
+          crumbs={[
+            { label: 'Dashboard', to: '/' },
+            { label: 'Operations' },
+            { label: 'Live Tracking' },
+          ]}
+        />
+        <DashboardSkeleton />
+      </div>
+    )
+  }
 
   if ((error || !data) && !loading) {
     return (
-      <Card>
-        <EmptyState
-          icon={<Radio size={24} strokeWidth={1.75} />}
-          title="Unable to load live tracking"
-          description={error ?? 'Could not fetch driver locations.'}
-          action={
-            <Button variant="primary" onClick={refetch}>
-              Retry
-            </Button>
-          }
-        />
-      </Card>
+      <ErrorState
+        title="Unable to load live tracking"
+        description={error ?? 'Could not fetch driver locations.'}
+        action={<Button onClick={refetch}>Retry</Button>}
+      />
     )
   }
 
   const live = data!
 
   return (
-    <div className="live-tracking cy-page">
+    <div className="space-y-5">
       <PageHeader
         title={t('pages.live.title')}
         subtitle={`${live.onlineCount} drivers active now · ${live.drivers.filter((d) => d.hasLocation).length} with GPS · Updated ${live.lastUpdated}`}
@@ -139,111 +145,141 @@ export default function LiveTracking() {
           { label: 'Live Tracking' },
         ]}
         actions={
-          <Button variant="secondary" onClick={refetch}>
-            <RefreshCw size={16} strokeWidth={1.75} />
+          <Button variant="outline" size="sm" onClick={refetch}>
+            <RefreshCw className="h-3.5 w-3.5" />
             Refresh
           </Button>
         }
       />
 
-      <div className="cy-page__toolbar">
-        <div className="cy-page__toolbar-left">
-          <div className="cy-page__filters">
-            <span className="cy-page__filters-label">
-              <Filter size={14} strokeWidth={1.75} aria-hidden /> Filters
-            </span>
-            <select
-              className="cy-select"
-              value={statusFilter}
-              onChange={(e) =>
-                setStatusFilter(e.target.value as typeof statusFilter)
-              }
-              aria-label="Filter by status"
-            >
-              {['Active now', 'Online', 'Busy', 'All Status'].map((status) => (
-                <option key={status} value={status}>{status}</option>
-              ))}
-            </select>
-            <select
-              className="cy-select"
-              value={vehicleFilter}
-              onChange={(e) => setVehicleFilter(e.target.value as CustomerAppVehicleFilter)}
-              aria-label="Filter by vehicle"
-            >
-              {liveTrackingVehicles.map((vehicle) => (
-                <option key={vehicle} value={vehicle}>{vehicle}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-        <div className="cy-page__meta">
-          <span>
-            Showing <strong>{filtered.length}</strong> active drivers
+      <TableToolbar
+        actions={
+          <span className="text-xs text-muted-foreground">
+            Showing <strong className="text-foreground">{filtered.length}</strong> active drivers
           </span>
-        </div>
-      </div>
+        }
+      >
+        <Select
+          value={statusFilter}
+          onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}
+        >
+          <SelectTrigger className="w-[145px]" aria-label="Filter by status">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {['Active now', 'Online', 'Busy', 'All Status'].map((s) => (
+              <SelectItem key={s} value={s}>
+                {s}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
 
-      <div className="live-tracking__layout">
-        <Card className="live-tracking__map-card">
-          <CardHeader
-            title="Live map"
-            subtitle={selected ? `${selected.name} · ${selected.hasLocation ? 'GPS lock' : 'Waiting for GPS'}` : 'OpenStreetMap · live GPS'}
-            action={
-              <div className="live-tracking__legend">
-                <span><i className="live-tracking__dot live-tracking__dot--online" /> Online</span>
-                <span><i className="live-tracking__dot live-tracking__dot--busy" /> Busy</span>
-              </div>
-            }
-          />
-          <CardBody className="live-tracking__map-body">
-            <LiveMap
-              drivers={filtered}
-              selectedId={selected?.id ?? null}
-              onSelect={openDriver}
-            />
-          </CardBody>
+        <Select
+          value={vehicleFilter}
+          onValueChange={(v) => setVehicleFilter(v as CustomerAppVehicleFilter)}
+        >
+          <SelectTrigger className="w-[165px]" aria-label="Filter by vehicle">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {liveTrackingVehicles.map((vehicle) => (
+              <SelectItem key={vehicle} value={vehicle}>
+                {vehicle}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </TableToolbar>
+
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.6fr_1fr]">
+        <Card className="overflow-hidden">
+          <CardHeader className="flex-row items-center justify-between space-y-0">
+            <div>
+              <CardTitle>Live map</CardTitle>
+              <CardDescription>
+                {selected
+                  ? `${selected.name} · ${selected.hasLocation ? 'GPS lock' : 'Waiting for GPS'}`
+                  : 'OpenStreetMap · live GPS'}
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-3 text-xs text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" /> Online
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-amber-500" /> Busy
+              </span>
+            </div>
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="h-[480px] w-full">
+              <LiveMap
+                drivers={filtered}
+                selectedId={selected?.id ?? null}
+                onSelect={openDriver}
+              />
+            </div>
+          </CardContent>
         </Card>
 
-        <Card className="live-tracking__trips-card">
-          <CardHeader
-            title="Active now"
-            subtitle={`${filtered.length} drivers`}
-          />
-          <CardBody className="live-tracking__trips-body">
+        <Card className="flex max-h-[560px] flex-col overflow-hidden">
+          <CardHeader>
+            <CardTitle>Active now</CardTitle>
+            <CardDescription>{filtered.length} drivers</CardDescription>
+          </CardHeader>
+          <CardContent className="flex-1 overflow-y-auto p-3 pt-0">
             {filtered.length === 0 ? (
               <EmptyState
-                icon={<Truck size={22} strokeWidth={1.75} />}
+                icon={<Truck className="h-5 w-5" />}
                 title="No active drivers"
                 description="Drivers appear here when they go online or start a trip."
               />
             ) : (
-              <ul className="live-tracking__trip-list">
+              <ul className="space-y-2">
                 {filtered.map((driver) => (
                   <li key={driver.id}>
                     <button
                       type="button"
-                      className={`live-tracking__trip-item ${selected?.id === driver.id ? 'is-selected' : ''}`}
                       onClick={() => openDriver(driver)}
+                      className={`flex w-full items-start gap-3 rounded-xl border p-3 text-left transition-colors cursor-pointer ${
+                        selected?.id === driver.id
+                          ? 'border-primary bg-accent/60'
+                          : 'border-border bg-card hover:bg-muted/50'
+                      }`}
                     >
-                      <div className="live-tracking__trip-avatar" style={{ color: statusColor(driver.status) }}>
-                        {driver.initials}
-                      </div>
-                      <div className="live-tracking__trip-content">
-                        <div className="live-tracking__trip-row">
-                          <span className="live-tracking__trip-name">{driver.name}</span>
-                          <StatusPill status={driver.status} tone={driver.status} />
-                        </div>
-                        <span className="cy-table__mono">{driver.vehicle} · {customerVehicleLabel(driver.vehicleType)}</span>
-                        {driver.route ? (
-                          <span className="live-tracking__trip-route">
-                            <MapPin size={12} />
-                            {driver.route.pickup} → {driver.route.drop}
+                      <Avatar className="h-9 w-9">
+                        <AvatarFallback
+                          style={{
+                            backgroundColor: `${statusColor(driver.status)}1a`,
+                            color: statusColor(driver.status),
+                          }}
+                        >
+                          {driver.initials}
+                        </AvatarFallback>
+                      </Avatar>
+                      <div className="min-w-0 flex-1 space-y-1 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-semibold text-foreground">
+                            {driver.name}
                           </span>
+                          <StatusBadge status={driver.status} tone={driver.status} />
+                        </div>
+                        <p className="font-mono text-[11px] text-muted-foreground">
+                          {driver.vehicle} · {customerVehicleLabel(driver.vehicleType)}
+                        </p>
+                        {driver.route ? (
+                          <p className="flex items-center gap-1 truncate text-[11px] text-foreground">
+                            <MapPin className="h-3 w-3 shrink-0 text-primary" />
+                            <span className="truncate">
+                              {driver.route.pickup} → {driver.route.drop}
+                            </span>
+                          </p>
                         ) : null}
-                        <div className="live-tracking__trip-meta">
+                        <div className="flex flex-wrap gap-2 text-[11px] text-muted-foreground">
                           <span>{driver.hasLocation ? 'GPS live' : 'No GPS yet'}</span>
-                          <span>{driver.speed} km/h</span>
-                          {driver.eta !== '—' ? <span>ETA {driver.eta}</span> : null}
+                          <span>· {driver.speed} km/h</span>
+                          {driver.eta !== '—' ? <span>· ETA {driver.eta}</span> : null}
                         </div>
                       </div>
                     </button>
@@ -251,7 +287,7 @@ export default function LiveTracking() {
                 ))}
               </ul>
             )}
-          </CardBody>
+          </CardContent>
         </Card>
       </div>
 
@@ -262,28 +298,45 @@ export default function LiveTracking() {
         width={420}
       >
         {selected ? (
-          <div className="live-tracking__panel">
-            <div className="live-tracking__panel-header">
-              <div
-                className="live-tracking__panel-avatar"
-                style={{ color: statusColor(selected.status) }}
-              >
-                {selected.initials}
-              </div>
-              <div>
-                <h3>{selected.name}</h3>
-                <p>{selected.phone || '—'} · {selected.city}</p>
-                <StatusPill status={selected.status} tone={selected.status} />
+          <div className="space-y-4">
+            <div className="flex items-center gap-3">
+              <Avatar className="h-11 w-11">
+                <AvatarFallback
+                  style={{
+                    backgroundColor: `${statusColor(selected.status)}1a`,
+                    color: statusColor(selected.status),
+                  }}
+                >
+                  {selected.initials}
+                </AvatarFallback>
+              </Avatar>
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-foreground">{selected.name}</h3>
+                <p className="text-xs text-muted-foreground">
+                  {selected.phone || '—'} · {selected.city}
+                </p>
+                <StatusBadge status={selected.status} tone={selected.status} />
               </div>
             </div>
 
-            <dl className="live-tracking__panel-dl">
-              <div><dt>Vehicle</dt><dd>{customerVehicleLabel(selected.vehicleType)} · {selected.vehicle}</dd></div>
-              <div><dt>Speed</dt><dd>{selected.speed} km/h</dd></div>
-              <div><dt>ETA</dt><dd>{selected.eta}</dd></div>
-              <div>
-                <dt>GPS</dt>
-                <dd>
+            <dl className="divide-y divide-border rounded-xl border border-border bg-card text-xs">
+              <div className="flex justify-between px-3.5 py-2.5">
+                <dt className="text-muted-foreground">Vehicle</dt>
+                <dd className="font-medium text-foreground">
+                  {customerVehicleLabel(selected.vehicleType)} · {selected.vehicle}
+                </dd>
+              </div>
+              <div className="flex justify-between px-3.5 py-2.5">
+                <dt className="text-muted-foreground">Speed</dt>
+                <dd className="font-mono text-foreground">{selected.speed} km/h</dd>
+              </div>
+              <div className="flex justify-between px-3.5 py-2.5">
+                <dt className="text-muted-foreground">ETA</dt>
+                <dd className="text-foreground">{selected.eta}</dd>
+              </div>
+              <div className="flex justify-between px-3.5 py-2.5">
+                <dt className="text-muted-foreground">GPS</dt>
+                <dd className="font-mono text-foreground">
                   {selected.hasLocation
                     ? formatCoords(selected.lat, selected.lng)
                     : 'Not sharing location yet'}
@@ -292,28 +345,35 @@ export default function LiveTracking() {
             </dl>
 
             {selected.currentTrip && selected.route ? (
-              <div className="live-tracking__panel-trip">
-                <h4>Current trip</h4>
-                <p className="cy-table__mono">{selected.currentTrip}</p>
-                <p><strong>Pickup:</strong> {selected.route.pickup}</p>
-                <p><strong>Drop:</strong> {selected.route.drop}</p>
+              <div className="rounded-xl border border-border bg-muted/40 p-3.5 text-xs space-y-1">
+                <p className="font-semibold text-foreground">Current trip</p>
+                <p className="font-mono text-[11px] text-muted-foreground">{selected.currentTrip}</p>
+                <p>
+                  <strong>Pickup:</strong> {selected.route.pickup}
+                </p>
+                <p>
+                  <strong>Drop:</strong> {selected.route.drop}
+                </p>
               </div>
             ) : (
-              <p className="live-tracking__panel-idle">Driver is online and available for dispatch.</p>
+              <p className="text-xs text-muted-foreground">
+                Driver is online and available for dispatch.
+              </p>
             )}
 
             {selected.hasLocation ? (
-              <a
-                className="cy-btn cy-btn--primary"
-                href={googleMapsUrl(selected.lat, selected.lng)}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <ExternalLink size={16} strokeWidth={1.75} />
-                Open in Google Maps
-              </a>
+              <Button className="w-full" asChild>
+                <a
+                  href={googleMapsUrl(selected.lat, selected.lng)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  Open in Google Maps
+                </a>
+              </Button>
             ) : (
-              <p className="live-tracking__panel-idle">
+              <p className="text-xs text-muted-foreground">
                 Live map pin appears as soon as this driver sends GPS.
               </p>
             )}
