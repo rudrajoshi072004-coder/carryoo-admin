@@ -1,21 +1,38 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AlertTriangle, RefreshCw, ShieldAlert } from 'lucide-react'
-import { PageHeader } from '../components/PageHeader'
-import { ConfirmDialog, SidePanel } from '../components/ConfirmDialog'
-import { UserBlockPanel } from '../components/UserBlockPanel'
-import { Button, Card, CardBody, EmptyState, SearchInput, Skeleton, StatusPill } from '../components/ui'
-import { useToast } from '../components/Toast'
+import { ArrowUpRight, Clock, RefreshCw, ShieldAlert } from 'lucide-react'
+import { toast } from 'sonner'
+import { ConfirmDialog, SidePanel } from '@/components/ConfirmDialog'
+import { DataTable, type DataTableColumn } from '@/components/shared/DataTable'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { SearchInput } from '@/components/shared/SearchInput'
+import { StatusBadge } from '@/components/shared/StatusBadge'
+import { TableToolbar } from '@/components/shared/TableToolbar'
+import { UserBlockPanel } from '@/components/UserBlockPanel'
+import { formatRemainingDuration } from '@/components/userBlockDuration'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   fetchPortalFlaggedCustomers,
+  fetchPortalSuspensionEscalations,
+  fetchPortalSuspensions,
   fetchPortalUserBlockStatus,
   reviewPortalFlaggedCustomer,
   searchPortalUsers,
   type FlaggedCustomerRow,
   type PortalBlockStatus,
-} from '../api/services/portal'
-import { paginate } from '../lib/utils'
-import './Abuse.css'
+  type PortalSuspensionEscalation,
+  type PortalUserSuspension,
+} from '@/api/services/portal'
+import { paginate } from '@/lib/utils'
 
 const PAGE_SIZE = 8
 
@@ -34,18 +51,25 @@ function formatWhen(value: string | null) {
 }
 
 function severityTone(severity: string) {
-  if (severity === 'high') return 'danger'
-  if (severity === 'review') return 'review'
+  if (severity === 'high') return 'failed'
+  if (severity === 'review') return 'info'
   return 'warning'
 }
 
 export default function Abuse() {
-  const { toast } = useToast()
   const navigate = useNavigate()
+  const [activeTab, setActiveTab] = useState<'flags' | 'suspensions'>('flags')
   const [rows, setRows] = useState<FlaggedCustomerRow[]>([])
-  const [overview, setOverview] = useState({ active: 0, high: 0, review: 0, blocked: 0 })
+  const [overview, setOverview] = useState({
+    active: 0,
+    high: 0,
+    review: 0,
+    blocked: 0,
+    suspended: 0,
+    pendingEscalations: 0,
+  })
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('active')
   const [severity, setSeverity] = useState('all')
@@ -56,16 +80,51 @@ export default function Abuse() {
   const [blockState, setBlockState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [action, setAction] = useState<'review' | 'resolve' | 'dismiss' | null>(null)
 
-  async function load() {
-    setLoading(true)
-    setError('')
+  const [suspensionStatusFilter, setSuspensionStatusFilter] = useState('active')
+  const [suspensionSearch, setSuspensionSearch] = useState('')
+  const [suspensions, setSuspensions] = useState<PortalUserSuspension[]>([])
+  const [escalations, setEscalations] = useState<PortalSuspensionEscalation[]>([])
+  const [suspLoading, setSuspLoading] = useState(false)
+  const [selectedModerationUser, setSelectedModerationUser] = useState<{
+    userId: string
+    name: string
+    phone: string
+    role: string
+    city: string
+  } | null>(null)
+
+  const loadSuspensions = useCallback(async () => {
+    setSuspLoading(true)
     try {
-      const [list, active, high, review, blocked] = await Promise.all([
+      const [suspRes, escRes] = await Promise.all([
+        fetchPortalSuspensions({
+          status: suspensionStatusFilter,
+          search: suspensionSearch || undefined,
+        }),
+        fetchPortalSuspensionEscalations({ status: 'pending' }),
+      ])
+      setSuspensions(suspRes.results)
+      setEscalations(escRes)
+    } catch {
+      setSuspensions([])
+      setEscalations([])
+    } finally {
+      setSuspLoading(false)
+    }
+  }, [suspensionStatusFilter, suspensionSearch])
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const [list, active, high, review, blocked, activeSusp, pendingEsc] = await Promise.all([
         fetchPortalFlaggedCustomers(status, { severity, search }),
         fetchPortalFlaggedCustomers('active'),
         fetchPortalFlaggedCustomers('active', { severity: 'high' }),
         fetchPortalFlaggedCustomers('active', { severity: 'review' }),
         searchPortalUsers('', true),
+        fetchPortalSuspensions({ status: 'active' }).catch(() => ({ results: [] })),
+        fetchPortalSuspensionEscalations({ status: 'pending' }).catch(() => []),
       ])
       setRows(list)
       setOverview({
@@ -73,6 +132,8 @@ export default function Abuse() {
         high: high.length,
         review: review.length,
         blocked: blocked.length,
+        suspended: activeSusp.results.length,
+        pendingEscalations: pendingEsc.length,
       })
     } catch {
       setError('Could not load abuse flags.')
@@ -80,14 +141,18 @@ export default function Abuse() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [status, severity, search])
+
+  useEffect(() => {
+    void loadSuspensions()
+  }, [loadSuspensions])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void load()
     }, search ? 250 : 0)
     return () => window.clearTimeout(timer)
-  }, [status, severity, search])
+  }, [load, search])
 
   useEffect(() => {
     if (!selected) {
@@ -98,9 +163,9 @@ export default function Abuse() {
     let cancelled = false
     setBlockState('loading')
     fetchPortalUserBlockStatus(selected.customer_id)
-      .then((status) => {
+      .then((nextStatus) => {
         if (!cancelled) {
-          setBlockStatus(status)
+          setBlockStatus(nextStatus)
           setBlockState('ready')
         }
       })
@@ -119,7 +184,7 @@ export default function Abuse() {
     () => rows.filter((row) => rule === 'all' || row.rule_identifier === rule),
     [rows, rule],
   )
-  const paged = paginate(filtered, page, PAGE_SIZE)
+  const paged = useMemo(() => paginate(filtered, page, PAGE_SIZE), [filtered, page])
 
   useEffect(() => {
     setPage(1)
@@ -130,168 +195,438 @@ export default function Abuse() {
     const result = await reviewPortalFlaggedCustomer(selected.flag_id, action, notes || '')
     setAction(null)
     if (!result.success) {
-      toast({ title: 'Update failed', description: 'The flag could not be updated.', tone: 'error' })
+      toast.error('Update failed', { description: 'The flag could not be updated.' })
       return
     }
-    toast({ title: 'Flag updated', description: `${selected.customer_name} marked ${action}.`, tone: 'success' })
+    toast.success('Flag updated', { description: `${selected.customer_name} marked ${action}.` })
     setSelected(null)
     void load()
   }
 
+  const columns: DataTableColumn<FlaggedCustomerRow>[] = useMemo(
+    () => [
+      {
+        key: 'customer',
+        header: 'Customer',
+        render: (row) => (
+          <span className="text-xs font-medium text-foreground">{row.customer_name}</span>
+        ),
+      },
+      {
+        key: 'phone',
+        header: 'Phone',
+        render: (row) => <span className="text-xs whitespace-nowrap">{row.customer_phone}</span>,
+      },
+      {
+        key: 'rule',
+        header: 'Rule',
+        render: (row) => (
+          <span className="text-xs text-muted-foreground">
+            {row.rule_label || row.rule_identifier}
+          </span>
+        ),
+      },
+      {
+        key: 'severity',
+        header: 'Severity',
+        render: (row) => <StatusBadge status={row.severity} tone={severityTone(row.severity)} />,
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        render: (row) => <StatusBadge status={row.status} tone={row.status} />,
+      },
+      {
+        key: 'cancellations',
+        header: 'Cancellations',
+        render: (row) => (
+          <span className="font-mono text-xs tabular-nums text-muted-foreground whitespace-nowrap">
+            {row.cancellations_24h} (24h) · {row.cancellations_7d} (7d) · {row.cancellation_rate}%
+          </span>
+        ),
+      },
+      {
+        key: 'created',
+        header: 'Created',
+        render: (row) => (
+          <span className="text-xs text-muted-foreground whitespace-nowrap">
+            {formatWhen(row.created_at)}
+          </span>
+        ),
+      },
+    ],
+    [],
+  )
+
+  const suspensionColumns: DataTableColumn<PortalUserSuspension>[] = useMemo(
+    () => [
+      {
+        key: 'user',
+        header: 'Account',
+        render: (row) => (
+          <div>
+            <p className="text-xs font-medium text-foreground">{row.user?.name || 'User'}</p>
+            <p className="text-[11px] text-muted-foreground">
+              {row.user?.phone} · {row.user?.role}
+            </p>
+          </div>
+        ),
+      },
+      {
+        key: 'category',
+        header: 'Category',
+        render: (row) => <span className="text-xs text-foreground">{row.category_label}</span>,
+      },
+      {
+        key: 'type',
+        header: 'Type',
+        render: (row) => (
+          <StatusBadge
+            status={row.suspension_type === 'extended' ? 'Extended' : '24h Temp'}
+            tone={row.suspension_type === 'extended' ? 'in_transit' : 'warning'}
+          />
+        ),
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        render: (row) => (
+          <StatusBadge
+            status={row.status}
+            tone={row.status === 'active' ? 'warning' : row.status === 'lifted' ? 'active' : 'inactive'}
+          />
+        ),
+      },
+      {
+        key: 'remaining',
+        header: 'Expires / Window',
+        render: (row) => (
+          <span className="text-xs text-muted-foreground whitespace-nowrap">
+            {row.status === 'active' ? formatRemainingDuration(row.expires_at) : formatWhen(row.expires_at)}
+          </span>
+        ),
+      },
+      {
+        key: 'escalation',
+        header: 'Escalation',
+        render: (row) =>
+          row.pending_escalation ? (
+            <StatusBadge status={`Pending +${row.pending_escalation.requested_additional_hours}h`} tone="in_transit" />
+          ) : (
+            <span className="text-[11px] text-muted-foreground">—</span>
+          ),
+      },
+    ],
+    [],
+  )
+
   return (
-    <div className="cy-page">
+    <div className="space-y-5">
       <PageHeader
-        title="Abuse dashboard"
-        subtitle="Review cancellation flags, customer warnings context, and account blocks."
+        title="Abuse & moderation"
+        subtitle="Review cancellation flags, time-limited suspensions, Admin escalations, and permanent blocks."
         crumbs={[{ label: 'Dashboard', to: '/' }, { label: 'Abuse' }]}
-        actions={<Button size="sm" variant="ghost" onClick={() => navigate('/action-history')}>Action history</Button>}
+        actions={
+          <Button size="sm" variant="outline" onClick={() => navigate('/action-history')}>
+            Action history
+          </Button>
+        }
       />
 
-      <div className="abuse-kpis">
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-6">
         {[
           ['Active flags', overview.active],
           ['High severity', overview.high],
           ['Needs review', overview.review],
+          ['Temp suspended', overview.suspended],
+          ['Pending escalations', overview.pendingEscalations],
           ['Blocked users', overview.blocked],
         ].map(([label, value]) => (
           <Card key={String(label)}>
-            <CardBody>
-              <span className="abuse-kpi__label">{label}</span>
-              <span className="abuse-kpi__value">{loading ? '—' : value}</span>
-            </CardBody>
+            <CardContent className="p-4 pt-4">
+              <p className="text-xs text-muted-foreground">{label}</p>
+              <p className="mt-1 text-2xl font-bold tabular-nums text-foreground">
+                {loading ? '—' : value}
+              </p>
+            </CardContent>
           </Card>
         ))}
       </div>
 
-      <div className="cy-page__toolbar">
-        <SearchInput
-          value={search}
-          onChange={setSearch}
-          placeholder="Search by name or phone"
-          aria-label="Search flagged customers"
-        />
-        <select className="cy-select" value={severity} onChange={(event) => setSeverity(event.target.value)} aria-label="Filter by severity">
-          <option value="all">All severities</option>
-          <option value="warning">Warning</option>
-          <option value="high">High</option>
-          <option value="review">Review</option>
-        </select>
-        <select className="cy-select" value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter by status">
-          <option value="active">Active</option>
-          <option value="reviewed">Reviewed</option>
-          <option value="resolved">Resolved</option>
-          <option value="dismissed">Dismissed</option>
-          <option value="all">All statuses</option>
-        </select>
-        <select className="cy-select" value={rule} onChange={(event) => setRule(event.target.value)} aria-label="Filter by rule">
-          {RULES.map((item) => (
-            <option key={item.id} value={item.id}>{item.label}</option>
-          ))}
-        </select>
-        <Button size="sm" variant="ghost" onClick={() => void load()}>
-          <RefreshCw size={14} /> Refresh
-        </Button>
-      </div>
+      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'flags' | 'suspensions')}>
+        <TabsList>
+          <TabsTrigger value="flags">Abuse Flags</TabsTrigger>
+          <TabsTrigger value="suspensions">
+            Suspensions & Escalations ({overview.suspended + overview.pendingEscalations})
+          </TabsTrigger>
+        </TabsList>
 
-      {loading ? (
-        <Card><CardBody><Skeleton variant="card" /> Loading abuse flags…</CardBody></Card>
-      ) : error ? (
-        <EmptyState
-          icon={<AlertTriangle size={22} />}
-          title="Abuse flags unavailable"
-          description={error}
-          action={<Button onClick={() => void load()}>Try again</Button>}
-        />
-      ) : filtered.length === 0 ? (
-        <EmptyState
-          icon={<ShieldAlert size={22} />}
-          title="No flagged customers"
-          description="No abuse flags match these filters."
-        />
-      ) : (
-        <div className="cy-table-wrap">
-          <table className="cy-table">
-            <thead>
-              <tr>
-                <th>Customer</th>
-                <th>Phone</th>
-                <th>Rule</th>
-                <th>Severity</th>
-                <th>Status</th>
-                <th>Cancellations</th>
-                <th>Created</th>
-              </tr>
-            </thead>
-            <tbody>
-              {paged.items.map((row) => (
-                <tr key={row.flag_id} onClick={() => setSelected(row)} style={{ cursor: 'pointer' }}>
-                  <td>{row.customer_name}</td>
-                  <td>{row.customer_phone}</td>
-                  <td>{row.rule_label || row.rule_identifier}</td>
-                  <td><StatusPill status={row.severity} tone={severityTone(row.severity)} /></td>
-                  <td><StatusPill status={row.status} /></td>
-                  <td>
-                    {row.cancellations_24h} in 24h · {row.cancellations_7d} in 7d · {row.cancellation_rate}%
-                  </td>
-                  <td>{formatWhen(row.created_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+        <TabsContent value="flags" className="space-y-4 mt-4">
+          <TableToolbar
+            actions={
+              <Button size="sm" variant="outline" onClick={() => void load()} disabled={loading}>
+                <RefreshCw className="h-3.5 w-3.5" />
+                Refresh
+              </Button>
+            }
+          >
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Search by name or phone"
+              ariaLabel="Search flagged customers"
+            />
+            <Select value={severity} onValueChange={setSeverity}>
+              <SelectTrigger className="w-[150px]" aria-label="Filter by severity">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All severities</SelectItem>
+                <SelectItem value="warning">Warning</SelectItem>
+                <SelectItem value="high">High</SelectItem>
+                <SelectItem value="review">Review</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={status} onValueChange={setStatus}>
+              <SelectTrigger className="w-[140px]" aria-label="Filter by status">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="active">Active</SelectItem>
+                <SelectItem value="reviewed">Reviewed</SelectItem>
+                <SelectItem value="resolved">Resolved</SelectItem>
+                <SelectItem value="dismissed">Dismissed</SelectItem>
+                <SelectItem value="all">All statuses</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={rule} onValueChange={setRule}>
+              <SelectTrigger className="w-[210px]" aria-label="Filter by rule">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {RULES.map((item) => (
+                  <SelectItem key={item.id} value={item.id}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </TableToolbar>
 
-      {filtered.length > PAGE_SIZE ? (
-        <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-          <Button size="sm" variant="ghost" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>Previous</Button>
-          <span style={{ alignSelf: 'center', fontSize: 13 }}>Page {paged.page} of {paged.totalPages}</span>
-          <Button size="sm" variant="ghost" disabled={page >= paged.totalPages} onClick={() => setPage((current) => current + 1)}>Next</Button>
-        </div>
-      ) : null}
+          <DataTable
+            data={paged.items}
+            columns={columns}
+            getRowKey={(r) => r.flag_id}
+            loading={loading}
+            error={error}
+            onRetry={() => void load()}
+            onRowClick={(r) => setSelected(r)}
+            emptyTitle="No flagged customers"
+            emptyDescription="No abuse flags match these filters."
+            emptyAction={<ShieldAlert className="h-4 w-4 text-muted-foreground" />}
+            pagination={{
+              page: paged.page,
+              totalPages: paged.totalPages,
+              total: paged.total,
+              pageSize: PAGE_SIZE,
+              onPageChange: setPage,
+            }}
+          />
+        </TabsContent>
 
-      <SidePanel open={Boolean(selected)} title={selected?.customer_name || 'Flag'} onClose={() => setSelected(null)} width={560}>
+        <TabsContent value="suspensions" className="space-y-4 mt-4">
+          {escalations.length > 0 ? (
+            <Card>
+              <CardContent className="p-4 pt-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    <ArrowUpRight className="h-3.5 w-3.5" /> Pending Escalation Requests ({escalations.length})
+                  </h3>
+                </div>
+                <div className="space-y-2">
+                  {escalations.map((esc) => (
+                    <div
+                      key={esc.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs"
+                    >
+                      <div className="space-y-0.5">
+                        <p className="font-medium text-foreground">
+                          {esc.user?.name || esc.user?.phone} ({esc.user?.role}) · +{esc.requested_additional_hours}h
+                        </p>
+                        <p className="text-muted-foreground">{esc.reason}</p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Requested by {esc.requested_by?.name || 'Ops'} ({esc.requested_by_role}) · {formatWhen(esc.created_at)}
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        onClick={() =>
+                          setSelectedModerationUser({
+                            userId: esc.user_id,
+                            name: esc.user?.name || esc.user?.phone || 'Account',
+                            phone: esc.user?.phone || '',
+                            role: esc.user?.role || '',
+                            city: esc.suspension?.city_snapshot || '',
+                          })
+                        }
+                      >
+                        Review & Moderate
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          <TableToolbar
+            actions={
+              <Button size="sm" variant="outline" onClick={() => void loadSuspensions()} disabled={suspLoading}>
+                <RefreshCw className="h-3.5 w-3.5" />
+                Refresh
+              </Button>
+            }
+          >
+            <SearchInput
+              value={suspensionSearch}
+              onChange={setSuspensionSearch}
+              placeholder="Search user, phone, or incident ref"
+              ariaLabel="Search suspensions"
+            />
+            <Select value={suspensionStatusFilter} onValueChange={setSuspensionStatusFilter}>
+              <SelectTrigger className="w-[150px]" aria-label="Filter suspension status">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="active">Active</SelectItem>
+                <SelectItem value="expired">Expired</SelectItem>
+                <SelectItem value="lifted">Lifted early</SelectItem>
+                <SelectItem value="all">All statuses</SelectItem>
+              </SelectContent>
+            </Select>
+          </TableToolbar>
+
+          <DataTable
+            data={suspensions}
+            columns={suspensionColumns}
+            getRowKey={(r) => r.id}
+            loading={suspLoading}
+            error={null}
+            onRetry={() => void loadSuspensions()}
+            onRowClick={(r) =>
+              setSelectedModerationUser({
+                userId: r.user_id,
+                name: r.user?.name || r.user?.phone || 'Account',
+                phone: r.user?.phone || '',
+                role: r.user?.role || '',
+                city: r.city_snapshot || '',
+              })
+            }
+            emptyTitle="No temporary suspensions"
+            emptyDescription="No suspensions match these filters."
+            emptyAction={<Clock className="h-4 w-4 text-muted-foreground" />}
+          />
+        </TabsContent>
+      </Tabs>
+
+      <SidePanel
+        open={Boolean(selectedModerationUser)}
+        title={selectedModerationUser?.name || 'Account moderation'}
+        onClose={() => setSelectedModerationUser(null)}
+        width={560}
+      >
+        {selectedModerationUser ? (
+          <div className="space-y-4 text-xs">
+            <p className="text-sm font-medium text-foreground">
+              {selectedModerationUser.phone} · {selectedModerationUser.role}
+              {selectedModerationUser.city ? ` · ${selectedModerationUser.city}` : ''}
+            </p>
+            <UserBlockPanel
+              userId={selectedModerationUser.userId}
+              onChanged={() => {
+                void loadSuspensions()
+                void load()
+              }}
+            />
+          </div>
+        ) : null}
+      </SidePanel>
+
+      <SidePanel
+        open={Boolean(selected)}
+        title={selected?.customer_name || 'Flag'}
+        onClose={() => setSelected(null)}
+        width={560}
+      >
         {selected ? (
-          <div className="abuse-detail">
-            <div>
-              <StatusPill status={selected.severity} tone={severityTone(selected.severity)} />{' '}
-              <StatusPill status={selected.status} />
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge status={selected.severity} tone={severityTone(selected.severity)} />
+              <StatusBadge status={selected.status} tone={selected.status} />
             </div>
-            <p>{selected.customer_phone} · {selected.customer_city}</p>
-            <p><strong>Rule:</strong> {selected.rule_label || selected.rule_identifier}</p>
-            <p><strong>Review:</strong> {selected.status}{selected.reviewed_at ? ` · ${formatWhen(selected.reviewed_at)}` : ''}{selected.reviewed_by_phone ? ` · ${selected.reviewed_by_phone}` : ''}</p>
-            <div className="abuse-detail__stats">
-              <div className="abuse-detail__stat"><span>24h cancellations</span><strong>{selected.cancellations_24h}</strong></div>
-              <div className="abuse-detail__stat"><span>7d cancellations</span><strong>{selected.cancellations_7d}</strong></div>
-              <div className="abuse-detail__stat"><span>30d rate</span><strong>{selected.cancellation_rate}%</strong></div>
-              <div className="abuse-detail__stat"><span>Customer cancels</span><strong>{selected.customer_cancellations}</strong></div>
-              <div className="abuse-detail__stat"><span>Bookings</span><strong>{selected.total_bookings}</strong></div>
-              <div className="abuse-detail__stat"><span>Completed</span><strong>{selected.completed_bookings}</strong></div>
+            <p className="text-sm font-medium text-foreground">
+              {selected.customer_phone} · {selected.customer_city}
+            </p>
+            <p>
+              <strong>Rule:</strong> {selected.rule_label || selected.rule_identifier}
+            </p>
+            <p>
+              <strong>Review:</strong> {selected.status}
+              {selected.reviewed_at ? ` · ${formatWhen(selected.reviewed_at)}` : ''}
+              {selected.reviewed_by_phone ? ` · ${selected.reviewed_by_phone}` : ''}
+            </p>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+              {[
+                ['24h cancellations', selected.cancellations_24h],
+                ['7d cancellations', selected.cancellations_7d],
+                ['30d rate', `${selected.cancellation_rate}%`],
+                ['Customer cancels', selected.customer_cancellations],
+                ['Bookings', selected.total_bookings],
+                ['Completed', selected.completed_bookings],
+              ].map(([lbl, val]) => (
+                <div key={String(lbl)} className="rounded-xl border border-border bg-card p-3">
+                  <p className="text-[11px] text-muted-foreground">{lbl}</p>
+                  <p className="mt-0.5 text-sm font-bold tabular-nums text-foreground">{val}</p>
+                </div>
+              ))}
             </div>
-            {selected.admin_notes ? <p><strong>Notes:</strong> {selected.admin_notes}</p> : null}
-            <p className="abuse-note">
+            {selected.admin_notes ? (
+              <p>
+                <strong>Notes:</strong> {selected.admin_notes}
+              </p>
+            ) : null}
+            <p className="rounded-xl border border-border bg-muted/40 p-3 text-muted-foreground">
               A customer warning is stored when this flag is first created. The warning message is shown in the customer app. This admin API does not return the warning text.
             </p>
             <p>
               <strong>Block status:</strong>{' '}
               {blockState === 'ready' && blockStatus
-                ? (blockStatus.is_blocked ? `Blocked — ${blockStatus.block_reason || 'No reason'}` : 'Not blocked')
+                ? blockStatus.is_blocked
+                  ? `Blocked — ${blockStatus.block_reason || 'No reason'}`
+                  : 'Not blocked'
                 : blockState === 'error'
                   ? 'Unavailable'
                   : 'Loading…'}
             </p>
             {selected.status === 'active' ? (
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <Button size="sm" onClick={() => setAction('review')}>Mark reviewed</Button>
-                <Button size="sm" onClick={() => setAction('resolve')}>Resolve</Button>
-                <Button size="sm" variant="ghost" onClick={() => setAction('dismiss')}>Dismiss</Button>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" onClick={() => setAction('review')}>
+                  Mark reviewed
+                </Button>
+                <Button size="sm" onClick={() => setAction('resolve')}>
+                  Resolve
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => setAction('dismiss')}>
+                  Dismiss
+                </Button>
               </div>
             ) : null}
             <UserBlockPanel
               userId={selected.customer_id}
               onChanged={() => {
                 void fetchPortalUserBlockStatus(selected.customer_id)
-                  .then((status) => {
-                    setBlockStatus(status)
+                  .then((nextStatus) => {
+                    setBlockStatus(nextStatus)
                     setBlockState('ready')
                   })
                   .catch(() => {
@@ -307,9 +642,17 @@ export default function Abuse() {
 
       <ConfirmDialog
         open={Boolean(action && selected)}
-        title={action === 'dismiss' ? 'Dismiss flag' : action === 'resolve' ? 'Resolve flag' : 'Mark flag reviewed'}
+        title={
+          action === 'dismiss'
+            ? 'Dismiss flag'
+            : action === 'resolve'
+              ? 'Resolve flag'
+              : 'Mark flag reviewed'
+        }
         description={`This updates the abuse flag for ${selected?.customer_name || 'this customer'}.`}
-        confirmLabel={action === 'dismiss' ? 'Dismiss' : action === 'resolve' ? 'Resolve' : 'Mark reviewed'}
+        confirmLabel={
+          action === 'dismiss' ? 'Dismiss' : action === 'resolve' ? 'Resolve' : 'Mark reviewed'
+        }
         tone={action === 'dismiss' ? 'danger' : 'primary'}
         onConfirm={(notes) => void confirmAction(notes)}
         onClose={() => setAction(null)}

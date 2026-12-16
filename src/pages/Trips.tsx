@@ -16,7 +16,7 @@ import {
 import DocumentPreviewModal from '../components/DocumentPreviewModal'
 import { SidePanel } from '../components/ConfirmDialog'
 import { PageHeader, Pagination } from '../components/PageHeader'
-import { useToast } from '../components/Toast'
+import { notify as toast } from '@/lib/notify'
 import { useAdminLanguage } from '../i18n/LanguageContext'
 import {
   Button,
@@ -377,7 +377,6 @@ function TripPanel({
 
 export default function Trips() {
   const { t } = useAdminLanguage()
-  const { toast } = useToast()
   const { data: trips, loading, error } = useAsyncData(fetchTrips, [])
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<(typeof tripStatuses)[number]>('All Status')

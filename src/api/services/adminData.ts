@@ -1,6 +1,6 @@
 import { listAllBookings, listBookings } from './bookings'
-import { listPayouts, listSupportTickets } from './ops'
-import { listPricingRules } from './pricingRules'
+import { listAllPayments, listPayouts, listSupportTickets } from './ops'
+import { listDriverOffers } from './driverOffers'
 import type { Booking } from '../types'
 import type { Driver, DriverStatus, DocStatus } from '../../data/driversData'
 import type { Customer } from '../../data/customersData'
@@ -162,6 +162,8 @@ function defaultDriver(
     userId: partial.userId,
     isBlocked: partial.isBlocked ?? false,
     blockReason: partial.blockReason ?? '',
+    isTemporarilySuspended: partial.isTemporarilySuspended ?? false,
+    activeSuspensionExpiresAt: partial.activeSuspensionExpiresAt ?? null,
     name,
     phone: partial.phone,
     email: partial.email ?? '',
@@ -258,6 +260,8 @@ function portalRowToDriver(row: PortalDriverRow, tripCount = 0): Driver {
     userId: row.user_id,
     isBlocked: Boolean(row.is_blocked),
     blockReason: row.block_reason ?? '',
+    isTemporarilySuspended: Boolean(row.is_temporarily_suspended),
+    activeSuspensionExpiresAt: row.active_suspension?.expires_at ?? null,
     name,
     phone,
     accountPhone: formatPhoneDisplay(row.account_phone),
@@ -545,8 +549,14 @@ export async function fetchCustomersAdmin(): Promise<Customer[]> {
         phone: row.phone,
         city: row.city || 'Nashik',
         orders: row.bookings_count,
-        status: row.is_blocked ? 'Blocked' : 'Active',
+        status: row.is_blocked
+          ? 'Blocked'
+          : row.is_temporarily_suspended
+            ? 'Suspended'
+            : 'Active',
         blockReason: row.block_reason || '',
+        isTemporarilySuspended: Boolean(row.is_temporarily_suspended),
+        activeSuspensionExpiresAt: row.active_suspension?.expires_at ?? null,
         joined: '—',
         abuseInfo: {
           isFlagged: Boolean(row.is_flagged),
@@ -562,7 +572,7 @@ export async function fetchCustomersAdmin(): Promise<Customer[]> {
 }
 
 export async function fetchTripsAdmin(): Promise<Trip[]> {
-  const bookings = await loadBookings()
+  const bookings = await listAllBookings()
   return bookings
     .filter((b) => b.driver || b.driver_summary)
     .map(bookingToTrip)
@@ -570,52 +580,65 @@ export async function fetchTripsAdmin(): Promise<Trip[]> {
 }
 
 export async function fetchPaymentsAdmin(): Promise<{ summary: RevenueSummary; transactions: Transaction[] }> {
-  const [bookings, payouts] = await Promise.all([loadBookings(), listPayouts().catch(() => [])])
+  const [payments, payouts] = await Promise.all([listAllPayments(), listPayouts()])
 
-  const completed = bookings.filter((b) => b.state === 'completed')
-  const revenue = completed.reduce((s, b) => s + Number.parseFloat(b.final_fare ?? b.estimated_fare ?? '0'), 0)
-  const payoutTotal = payouts.reduce((s, p) => s + Number.parseFloat(String(p.amount ?? '0')), 0)
+  const refundedTotal = payments.reduce(
+    (s, p) => s + Number.parseFloat(String(p.refunded_amount ?? '0')),
+    0,
+  )
+  const processedPayouts = payouts
+    .filter((p) => p.status === 'processed')
+    .reduce((s, p) => s + Number.parseFloat(String(p.amount ?? '0')), 0)
+  const pendingPayouts = payouts
+    .filter((p) => ['requested', 'approved', 'queued', 'submitted', 'processing', 'reconciliation_required'].includes(String(p.status)))
+    .reduce((s, p) => s + Number.parseFloat(String(p.amount ?? '0')), 0)
+
+  const now = new Date()
+  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const startOfWeek = new Date(startOfDay)
+  startOfWeek.setDate(startOfWeek.getDate() - 6)
+  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1)
+  const paidInPeriod = (start: Date) =>
+    payments
+      .filter((p) => p.status === 'success' && new Date(p.created_at).getTime() >= start.getTime())
+      .reduce((sum, p) => sum + Number.parseFloat(String(p.amount ?? '0')), 0)
 
   const summary: RevenueSummary = {
-    daily: Math.round(revenue * 0.08),
-    weekly: Math.round(revenue * 0.35),
-    monthly: Math.round(revenue),
-    driverPayouts: Math.round(payoutTotal || revenue * 0.72),
-    pendingWithdrawals: Math.round(payoutTotal * 0.12),
-    refunds: Math.round(revenue * 0.02),
-    commissions: Math.round(revenue * 0.15),
+    daily: Number(paidInPeriod(startOfDay).toFixed(2)),
+    weekly: Number(paidInPeriod(startOfWeek).toFixed(2)),
+    monthly: Number(paidInPeriod(startOfMonth).toFixed(2)),
+    driverPayouts: Number(processedPayouts.toFixed(2)),
+    pendingWithdrawals: Number(pendingPayouts.toFixed(2)),
+    refunds: Number(refundedTotal.toFixed(2)),
+    commissions: 0,
   }
 
-  const tripTxns: Transaction[] = completed.slice(0, 40).map((b) => ({
-    id: `TXN-${b.id.slice(0, 8).toUpperCase()}`,
-    type: 'Trip Fare',
-    party: `${b.customer_phone ?? 'Customer'} · ${b.id.slice(0, 8).toUpperCase()}`,
-    amount: Number.parseFloat(b.final_fare ?? b.estimated_fare ?? '0'),
-    method: 'UPI',
-    status: 'Completed',
-    time: formatTimeOnly(b.created_at),
-    date: formatDateOnly(b.created_at),
-    reference: b.id.slice(0, 8).toUpperCase(),
-    city: 'Nashik',
-  }))
+  const methodMap: Record<string, Transaction['method']> = {
+    upi: 'UPI',
+    card: 'Card',
+    wallet: 'Wallet',
+    cash: 'Cash',
+  }
+  const statusMap: Record<string, Transaction['status']> = {
+    success: 'Completed',
+    pending: 'Pending',
+    failed: 'Failed',
+  }
 
-  const payoutTxns: Transaction[] = payouts.slice(0, 20).map((p) => ({
-    id: `PYT-${String(p.id).slice(0, 8).toUpperCase()}`,
-    type: 'Driver Payout',
-    party: `Driver payout · ${String(p.id).slice(0, 8)}`,
+  const transactions: Transaction[] = payments.map((p) => ({
+    id: p.id,
+    type: 'Trip Fare',
+    party: p.customer_name || p.customer_phone || p.booking_reference,
     amount: Number.parseFloat(String(p.amount ?? '0')),
-    method: 'Bank Transfer',
-    status: String(p.status ?? 'pending').toLowerCase().includes('complete') ? 'Completed' : 'Processing',
+    method: methodMap[String(p.method).toLowerCase()] ?? 'UPI',
+    status: statusMap[String(p.status).toLowerCase()] ?? 'Pending',
     time: formatTimeOnly(p.created_at),
     date: formatDateOnly(p.created_at),
-    reference: String(p.id),
-    city: 'Nashik',
+    reference: p.transaction_ref || p.booking_reference,
+    city: '—',
   }))
 
-  return {
-    summary,
-    transactions: [...tripTxns, ...payoutTxns].sort((a, b) => (a.date < b.date ? 1 : -1)),
-  }
+  return { summary, transactions }
 }
 
 export async function fetchWalletAdmin(): Promise<{
@@ -624,83 +647,54 @@ export async function fetchWalletAdmin(): Promise<{
   flowSeries: { day: string; credits: number; debits: number; net: number }[]
   balanceSeries: { day: string; balance: number }[]
 }> {
-  const [wallets, txns, bookings] = await Promise.all([
+  const [wallets, txns, payouts] = await Promise.all([
     fetchWallets(),
     fetchWalletTransactions(),
-    loadBookings(),
+    listPayouts(),
   ])
+
+  let balance = 0
+  for (const w of wallets ?? []) {
+    const row = w as Record<string, unknown>
+    balance += Number.parseFloat(String(row.current_balance ?? row.balance ?? 0))
+  }
 
   let credits = 0
   let debits = 0
   const history: WalletHistoryEntry[] = []
 
-  if (wallets && wallets.length > 0) {
-    for (const w of wallets) {
-      const row = w as Record<string, unknown>
-      credits += Number.parseFloat(String(row.total_credited ?? row.balance ?? 0))
-      debits += Number.parseFloat(String(row.total_debited ?? 0))
-    }
-  } else {
-    credits = bookings
-      .filter((b) => b.state === 'completed')
-      .reduce((s, b) => s + Number.parseFloat(b.final_fare ?? b.estimated_fare ?? '0'), 0)
-  }
-
-  for (const t of txns.slice(0, 50)) {
+  for (const t of txns) {
     const row = t as Record<string, unknown>
     const amount = Number.parseFloat(String(row.amount ?? 0))
+    if (amount >= 0) credits += amount
+    else debits += Math.abs(amount)
     history.push({
       id: String(row.id ?? history.length),
       type: amount >= 0 ? 'Credit' : 'Debit',
-      description: String(row.description ?? row.type ?? 'Wallet movement'),
+      description: String(row.transaction_type ?? row.description ?? 'Wallet movement').replace(/_/g, ' '),
       amount: Math.abs(amount),
       balance: Number.parseFloat(String(row.balance_after ?? 0)),
       status: 'Completed',
       time: formatTimeOnly(String(row.created_at ?? '')),
       date: formatDateOnly(String(row.created_at ?? '')),
-      party: String(row.user_phone ?? row.party ?? ''),
+      party: String(row.reference_id ?? row.user_phone ?? ''),
     })
   }
 
-  if (history.length === 0) {
-    for (const b of bookings.filter((x) => x.state === 'completed').slice(0, 25)) {
-      const amount = Number.parseFloat(b.final_fare ?? b.estimated_fare ?? '0')
-      history.push({
-        id: b.id,
-        type: 'Trip Payout',
-        description: `Trip fare · ${b.id.slice(0, 8)}`,
-        amount,
-        balance: 0,
-        status: 'Completed',
-        time: formatTimeOnly(b.created_at),
-        date: formatDateOnly(b.created_at),
-        party: b.driver_summary?.name ?? b.customer_phone,
-      })
-    }
-  }
+  const withdrawals = payouts
+    .filter((p) => p.status === 'processed')
+    .reduce((s, p) => s + Number.parseFloat(String(p.amount ?? '0')), 0)
 
   const summary: WalletSummary = {
-    credits: Math.round(credits),
-    debits: Math.round(debits || credits * 0.55),
-    bonus: Math.round(credits * 0.04),
-    referral: Math.round(credits * 0.02),
-    withdrawals: Math.round(debits * 0.6),
-    balance: Math.round(credits - (debits || credits * 0.55)),
+    credits: Number(credits.toFixed(2)),
+    debits: Number(debits.toFixed(2)),
+    bonus: 0,
+    referral: 0,
+    withdrawals: Number(withdrawals.toFixed(2)),
+    balance: Number(balance.toFixed(2)),
   }
 
-  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-  const flowSeries = days.map((day, i) => ({
-    day,
-    credits: Math.round(summary.credits / 7 + i * 120),
-    debits: Math.round(summary.debits / 7 + i * 80),
-    net: Math.round(summary.credits / 7 - summary.debits / 7),
-  }))
-  const balanceSeries = days.map((day, i) => ({
-    day,
-    balance: Math.round(summary.balance * (0.85 + i * 0.02)),
-  }))
-
-  return { summary, history, flowSeries, balanceSeries }
+  return { summary, history, flowSeries: [], balanceSeries: [] }
 }
 
 function isActiveNowStatus(status: LiveDriverStatus | DriverStatus): boolean {
@@ -760,8 +754,8 @@ export async function fetchLiveTrackingAdmin(): Promise<{
   onlineCount: number
 }> {
   const [locations, bookings, portal] = await Promise.all([
-    fetchDriverLocations().catch(() => null),
-    loadBookings().catch(() => [] as Booking[]),
+    fetchDriverLocations(),
+    listAllBookings(),
     fetchPortalDrivers(),
   ])
 
@@ -778,6 +772,7 @@ export async function fetchLiveTrackingAdmin(): Promise<{
       lng: number
       speed: number
       bookingId: string | null
+      isOnline: boolean
       name: string
       phone: string
       vehicle: string
@@ -796,6 +791,7 @@ export async function fetchLiveTrackingAdmin(): Promise<{
       ...coords,
       speed: Number.parseFloat(String(row.speed_kmh ?? row.speed_kmph ?? 0)) || 0,
       bookingId: bookingId ? String(bookingId) : null,
+      isOnline: row.is_online === true,
       name: String(row.driver_name ?? row.name ?? ''),
       phone: String(row.phone ?? ''),
       vehicle: String(row.vehicle_number ?? '—'),
@@ -844,6 +840,7 @@ export async function fetchLiveTrackingAdmin(): Promise<{
   for (const [id, fix] of fixes) {
     if (seen.has(id)) continue
     const booking = bookingByDriver.get(id)
+    if (!fix.isOnline && !fix.bookingId && !booking) continue
     drivers.push(
       liveDriverFromParts({
         id,
@@ -1104,25 +1101,68 @@ export async function fetchReportsAdmin(): Promise<{ types: ReportTypeMeta[]; re
   }
 }
 
+function offerRewardLabel(offer: {
+  commission_rate: string
+  rides_count: number
+  incentive_type?: string
+  reward_amount?: string
+  earnings_target?: string | null
+}): string {
+  const rate = String(offer.commission_rate ?? '').trim()
+  const rides = Number(offer.rides_count)
+  const rideText = Number.isFinite(rides) ? `${rides} rides` : 'rides not set'
+  if (offer.incentive_type === 'trip_completion') return `Reward ${offer.reward_amount || '0.00'} after ${rideText}`
+  if (offer.incentive_type === 'earnings_target') {
+    return `Reward ${offer.reward_amount || '0.00'} at earnings ${offer.earnings_target || '0.00'}`
+  }
+  if (offer.incentive_type === 'zero_commission') return `Zero commission · ${rideText}`
+  if (offer.incentive_type === 'reduced_commission') return `Commission ${rate}% · ${rideText}`
+  return rate ? `Commission ${rate}% · ${rideText}` : rideText
+}
+
+function offerIncentiveType(value?: string): Incentive['type'] {
+  if (value === 'trip_completion') return 'Trip completion'
+  if (value === 'reduced_commission') return 'Reduced commission'
+  if (value === 'zero_commission') return 'Zero commission'
+  if (value === 'earnings_target') return 'Earnings target'
+  return 'Trip Target'
+}
+
+function offerPeriod(offer: { start_date: string; end_date: string; valid_days: number }): string {
+  const start = offer.start_date || '—'
+  const end = offer.end_date || '—'
+  const days = Number(offer.valid_days)
+  const dayText = Number.isFinite(days) ? ` · ${days} valid days` : ''
+  return `${start} – ${end}${dayText}`
+}
+
 export async function fetchIncentivesAdmin(): Promise<Incentive[]> {
-  const [rules, bookings] = await Promise.all([listPricingRules().catch(() => []), loadBookings()])
-  const driverCount = deriveDriversFromBookings(bookings).length
-  const fromRules: Incentive[] = rules
-    .filter((r) => Number.parseFloat(String(r.surge_multiplier ?? '1')) > 1)
-    .map((r) => ({
-      id: String(r.id),
-      name: r.name,
-      type: 'Peak Hour' as Incentive['type'],
-      city: r.city ?? 'Nashik',
-      vehicle: r.vehicle_category ?? 'All',
-      bonusAmount: Math.round(Number.parseFloat(String(r.surge_multiplier ?? '1')) * 50),
-      period: 'Active pricing rule',
-      status: r.active ? ('Active' as Incentive['status']) : ('Ended' as Incentive['status']),
-      driversAssigned: driverCount,
-      description: `Surge ×${r.surge_multiplier ?? '1'} from pricing rules API`,
+  const offers = await listDriverOffers().catch(() => [])
+  return offers.map((offer) => {
+    const vehicles = (offer.vehicle_category_names ?? []).filter(Boolean)
+    const now = Date.now()
+    const starts = Date.parse(offer.start_date)
+    const scheduled = offer.active && Number.isFinite(starts) && starts > now
+    return {
+      id: String(offer.id),
+      name: offer.title,
+      type: offerIncentiveType(offer.incentive_type),
+      city: offer.service_cities && offer.service_cities.length > 0 ? offer.service_cities.join(', ') : 'All cities',
+      vehicle: vehicles.length > 0 ? vehicles.join(', ') : 'All',
+      bonusAmount: Number(offer.reward_amount || 0) || 0,
+      rewardLabel: offerRewardLabel(offer),
+      targetTrips: offer.rides_count,
+      period: offerPeriod(offer),
+      status: !offer.active
+        ? ('Ended' as Incentive['status'])
+        : scheduled
+          ? ('Scheduled' as Incentive['status'])
+          : ('Active' as Incentive['status']),
+      driversAssigned: offer.drivers_benefited_count ?? 0,
+      description: offer.description?.trim() || offerRewardLabel(offer),
       assignedDrivers: [],
-    }))
-  return fromRules
+    }
+  })
 }
 
 export async function fetchDocumentsAdmin(): Promise<import('../../data/documentsData').VerificationDocument[]> {
@@ -1176,23 +1216,6 @@ export async function fetchDocumentsAdmin(): Promise<import('../../data/document
     }
   }
   return rows
-}
-
-export async function fetchAdminUsersAdmin(): Promise<import('../../data/adminUsersData').AdminUser[]> {
-  return [
-    {
-      id: 'admin-live',
-      name: 'Portal admin',
-      email: '—',
-      phone: '—',
-      role: 'Super Admin' as const,
-      status: 'Active' as const,
-      lastLogin: formatWhen(new Date().toISOString()),
-      createdAt: '—',
-      permissions: ['dashboard.view', 'settings.edit', 'logs.view'],
-      city: 'Nashik',
-    },
-  ]
 }
 
 export async function fetchNotificationsAdmin(): Promise<{

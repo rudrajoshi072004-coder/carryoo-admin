@@ -33,6 +33,8 @@ export interface Driver {
   userId?: string | null
   isBlocked?: boolean
   blockReason?: string
+  isTemporarilySuspended?: boolean
+  activeSuspensionExpiresAt?: string | null
   name: string
   phone: string
   accountPhone?: string

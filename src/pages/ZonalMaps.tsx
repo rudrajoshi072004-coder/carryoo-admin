@@ -24,7 +24,7 @@ import {
   HelpCircle,
 } from 'lucide-react'
 import { PageHeader } from '../components/PageHeader'
-import { useToast } from '../components/Toast'
+import { notify as toast } from '@/lib/notify'
 import {
   Button,
   Card,
@@ -36,14 +36,13 @@ import {
   createServiceZone,
   deleteServiceZone,
   listServiceZones,
+  listZoneDriverLocations,
 } from '../api/services/serviceZones'
-import { fetchDriverLocations, fetchPortalDrivers } from '../api/services/portal'
+import { useAuth } from '../context/AuthContext'
 import type { ServiceZone } from '../api/types'
 import { CanvasHeatmapLayer } from '../utils/leafletHeatmap'
 import {
   SUPPORTED_CITIES,
-  INITIAL_PRESET_ZONES,
-  INITIAL_FLEET_DRIVERS,
   isPointInPolygon,
   calculatePolygonCenter,
   computeDirectionalQuadrants,
@@ -84,8 +83,20 @@ const ZONE_COLORS = [
   { label: 'Cyan', hex: '#06b6d4' },
 ]
 
+function escapeMapText(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#39;')
+}
+
 export default function ZonalMaps() {
-  const { toast } = useToast()
+  const { hasPermission, assignedCities, user } = useAuth()
+  const canEditZones = hasPermission('zones.edit')
+  const canViewFleet = hasPermission('tracking.view')
+  const cityOptions = user?.role === 'city_manager'
+    ? assignedCities.map((name) => SUPPORTED_CITIES.find(
+      (city) => city.name.toLowerCase() === name.toLowerCase(),
+    ) ?? { ...SUPPORTED_CITIES[0], id: name, name, bounds: undefined, description: '' })
+    : SUPPORTED_CITIES
 
   // Map DOM reference & instances
   const mapContainerRef = useRef<HTMLDivElement | null>(null)
@@ -100,7 +111,7 @@ export default function ZonalMaps() {
   const drawingLayerGroupRef = useRef<L.LayerGroup>(L.layerGroup())
 
   // City & Viewport State
-  const [selectedCity, setSelectedCity] = useState<CityOption>(SUPPORTED_CITIES[0])
+  const [selectedCity, setSelectedCity] = useState<CityOption>(cityOptions[0] ?? SUPPORTED_CITIES[0])
   const [basemapKey, setBasemapKey] = useState<keyof typeof BASEMAP_TILES>('cartoPositron')
   const [filterByViewport, setFilterByViewport] = useState(false)
   const [viewportBounds, setViewportBounds] = useState<L.LatLngBounds | null>(null)
@@ -108,9 +119,11 @@ export default function ZonalMaps() {
 
   // Fleet & Zones Data
   const [zones, setZones] = useState<Array<ServiceZone & { color?: string }>>([])
-  const [drivers, setDrivers] = useState<ZonalDriver[]>(INITIAL_FLEET_DRIVERS)
-  const [isLiveFleet, setIsLiveFleet] = useState(false)
-  const [refreshing, setRefreshing] = useState(false)
+  const [drivers, setDrivers] = useState<ZonalDriver[]>([])
+  const [zoneError, setZoneError] = useState(false)
+  const [fleetError, setFleetError] = useState(false)
+  const [refreshing, setRefreshing] = useState(true)
+  const [refreshVersion, setRefreshVersion] = useState(0)
 
   // Layer Toggles
   const [showQuadrants, setShowQuadrants] = useState(true)
@@ -140,141 +153,46 @@ export default function ZonalMaps() {
   const [newZoneColor, setNewZoneColor] = useState(ZONE_COLORS[0].hex)
   const [savingZone, setSavingZone] = useState(false)
 
-  // 1. Initial Load: Fetch zones from backend, fallback to presets
-  const loadZonesData = async () => {
-    try {
-      const data = await listServiceZones()
-      if (data && data.length > 0) {
-        const formatted = data.map((z, idx) => ({
-          ...z,
-          color: ZONE_COLORS[idx % ZONE_COLORS.length].hex,
-        }))
-        setZones(formatted)
-      } else {
-        setZones(INITIAL_PRESET_ZONES)
-      }
-    } catch {
-      setZones(INITIAL_PRESET_ZONES)
-    }
-  }
-
-  // 1b. Fetch Real Live Drivers from Backend or Fallback to Simulated Fleet
-  const loadFleetData = async () => {
-    try {
-      const locations = await fetchDriverLocations()
-      if (locations && Array.isArray(locations) && locations.length > 0) {
-        // Query portal drivers if available to enrich names, vehicles, phones
-        const portalDriversMap = new Map<string, any>()
-        try {
-          const portalRes = await fetchPortalDrivers()
-          if (portalRes && portalRes.rows) {
-            portalRes.rows.forEach((pd: any) => {
-              if (pd.id) portalDriversMap.set(String(pd.id), pd)
-              if (pd.user_id) portalDriversMap.set(String(pd.user_id), pd)
-              if (pd.phone) portalDriversMap.set(String(pd.phone), pd)
-            })
-          }
-        } catch {
-          // Portal driver details enrichment optional
-        }
-
-        const parseCoordinates = (loc: any, index: number, total: number): { lat: number; lng: number } => {
-          let lat = loc.latitude ?? loc.lat
-          let lng = loc.longitude ?? loc.lng
-
-          // Check GeoJSON point: [lng, lat]
-          if ((lat === undefined || lng === undefined) && loc.location) {
-            if (Array.isArray(loc.location.coordinates) && loc.location.coordinates.length >= 2) {
-              lng = loc.location.coordinates[0]
-              lat = loc.location.coordinates[1]
-            } else if (typeof loc.location === 'string') {
-              const match = loc.location.match(/POINT\s*\(\s*([0-9.-]+)\s+([0-9.-]+)\s*\)/i)
-              if (match) {
-                lng = parseFloat(match[1])
-                lat = parseFloat(match[2])
-              }
-            }
-          }
-
-          // If completely unprovided, distribute deterministically around city center
-          if (lat === undefined || lng === undefined || isNaN(Number(lat)) || isNaN(Number(lng))) {
-            const angle = (index / Math.max(total, 1)) * 2 * Math.PI
-            const radius = 0.012 + (index % 3) * 0.005
-            return {
-              lat: 19.9975 + Math.sin(angle) * radius,
-              lng: 73.7898 + Math.cos(angle) * radius,
-            }
-          }
-
-          return { lat: Number(lat), lng: Number(lng) }
-        }
-
-        const rawDrivers: ZonalDriver[] = locations.map((loc: any, idx: number) => {
-          const coords = parseCoordinates(loc, idx, locations.length)
-          const driverId = String(loc.driver_id ?? loc.id ?? `DRV-${idx + 1}`)
-          const enriched = portalDriversMap.get(driverId) || portalDriversMap.get(String(loc.driver ?? ''))
-
-          const rawName = loc.driver_name ?? loc.name ?? enriched?.name ?? enriched?.driver_name
-          const displayName = (rawName && rawName !== 'Driver' && !rawName.startsWith('+91'))
-            ? String(rawName)
-            : `Driver ${idx + 1}`
-
-          return {
-            id: driverId,
-            name: displayName,
-            phone: String(loc.phone ?? enriched?.phone ?? '—'),
-            city: String(loc.city ?? enriched?.city ?? selectedCity.name),
-            lat: coords.lat,
-            lng: coords.lng,
-            status: (loc.status === 'Busy' || loc.booking ? 'Busy' : 'Online'),
-            vehicleType: (loc.vehicle_category ?? enriched?.vehicle_type ?? 'Tata Ace') as any,
-            vehicleNumber: String(loc.vehicle_number ?? enriched?.vehicle_number ?? '—'),
-            speedKmph: Number(loc.speed_kmh ?? loc.speed_kmph ?? 0),
-            batteryPct: 85 - ((idx * 3) % 25),
-            isAvailable: !loc.booking && loc.status !== 'Busy',
-            currentTripId: loc.booking ? String(loc.booking) : null,
-            lastUpdated: 'Live GPS',
-          }
-        })
-
-        // SPIDERFY / DISPERSE OVERLAPPING COORDINATES
-        // If multiple drivers share the exact same location in the database (e.g. initial seed center),
-        // gently offset them in a subtle radial pattern (~150-300m) so every driver pin is distinct and clickable!
-        const coordCountMap = new Map<string, number>()
-        const dispersedDrivers = rawDrivers.map((driver) => {
-          const key = `${driver.lat.toFixed(4)}_${driver.lng.toFixed(4)}`
-          const duplicateCount = coordCountMap.get(key) || 0
-          coordCountMap.set(key, duplicateCount + 1)
-
-          if (duplicateCount > 0) {
-            const angle = (duplicateCount / 8) * 2 * Math.PI
-            const offsetRadius = 0.0035 * Math.ceil(duplicateCount / 8)
-            return {
-              ...driver,
-              lat: Number((driver.lat + Math.sin(angle) * offsetRadius).toFixed(6)),
-              lng: Number((driver.lng + Math.cos(angle) * offsetRadius).toFixed(6)),
-            }
-          }
-          return driver
-        })
-
-        setDrivers(dispersedDrivers)
-        setIsLiveFleet(true)
-        return
-      }
-    } catch {
-      // In local dev without live tracking
-    }
-    setDrivers(INITIAL_FLEET_DRIVERS)
-    setIsLiveFleet(false)
-  }
-
   useEffect(() => {
-    loadZonesData()
-    loadFleetData()
-  }, [])
+    let current = true
+    const load = async () => {
+      setRefreshing(true)
+      const [zoneResult, fleetResult] = await Promise.allSettled([
+        listServiceZones(),
+        canViewFleet ? listZoneDriverLocations() : Promise.resolve([]),
+      ])
+      if (!current) return
+      setZoneError(zoneResult.status === 'rejected')
+      setZones(zoneResult.status === 'fulfilled' ? zoneResult.value.map((zone, index) => ({
+        ...zone,
+        color: ZONE_COLORS[index % ZONE_COLORS.length].hex,
+      })) : [])
+      setFleetError(fleetResult.status === 'rejected')
+      setDrivers(fleetResult.status === 'fulfilled' ? fleetResult.value.map((location) => {
+        const booking = location.active_booking_id
+        const speed = location.speed_kmh == null ? null : Number(location.speed_kmh)
+        return {
+          id: location.driver_id,
+          name: location.driver_name || 'Driver',
+          phone: location.phone || '—',
+          city: location.city || '',
+          lat: location.lat,
+          lng: location.lng,
+          status: booking ? 'Busy' : location.is_online ? 'Online' : 'Offline',
+          vehicleType: location.vehicle_type || '—',
+          vehicleNumber: location.vehicle_number || '—',
+          speedKmph: speed != null && Number.isFinite(speed) ? speed : null,
+          isAvailable: location.is_online && !booking,
+          currentTripId: booking,
+        }
+      }) : [])
+      setRefreshing(false)
+    }
+    void load()
+    return () => { current = false }
+  }, [canViewFleet, refreshVersion])
 
-  // 2. Initialize Leaflet Map
+  // Create the Leaflet map once. Adding the zone loaders here reinitializes the map.
   useEffect(() => {
     if (!mapContainerRef.current || mapInstanceRef.current) return
 
@@ -346,7 +264,7 @@ export default function ZonalMaps() {
 
   // 4. City Fly-To Handler
   const handleCityChange = (cityName: string) => {
-    const city = SUPPORTED_CITIES.find((c) => c.name === cityName) || SUPPORTED_CITIES[0]
+    const city = cityOptions.find((c) => c.name === cityName) || SUPPORTED_CITIES[0]
     setSelectedCity(city)
     setSelectedZone(null)
     setSelectedQuadrant(null)
@@ -476,6 +394,7 @@ export default function ZonalMaps() {
   }
 
   const handleSaveDrawnZone = async () => {
+    if (!canEditZones || savingZone || drawPoints.length < 3) return
     if (!newZoneName.trim()) {
       toast({
         title: 'Zone name required',
@@ -503,21 +422,7 @@ export default function ZonalMaps() {
         polygon_points: closedPoints,
       }
 
-      let savedZone: ServiceZone
-      try {
-        savedZone = await createServiceZone(input)
-      } catch {
-        savedZone = {
-          id: `zone-${Date.now()}`,
-          city_name: selectedCity.name,
-          zone_name: newZoneName.trim(),
-          dispatch_radius_km: newZoneDispatchRadius,
-          service_radius_km: newZoneServiceRadius,
-          polygon_coordinates: closedPoints,
-          center_point: calculatePolygonCenter(closedPoints),
-          active: true,
-        }
-      }
+      const savedZone = await createServiceZone(input)
 
       const zoneWithColor = { ...savedZone, color: newZoneColor }
       setZones((prev) => [zoneWithColor, ...prev])
@@ -542,11 +447,12 @@ export default function ZonalMaps() {
   }
 
   const handleDeleteZone = async (zoneToDelete: ServiceZone) => {
-    if (!confirm(`Are you sure you want to delete zone "${zoneToDelete.zone_name}"?`)) return
+    if (!canEditZones || !confirm(`Are you sure you want to delete zone "${zoneToDelete.zone_name}"?`)) return
     try {
       await deleteServiceZone(zoneToDelete.id)
     } catch {
-      // Ignored for local session deletion
+      toast({ title: 'Could not delete zone', tone: 'error' })
+      return
     }
 
     setZones((prev) => prev.filter((z) => z.id !== zoneToDelete.id))
@@ -564,9 +470,8 @@ export default function ZonalMaps() {
   // Partitions the active zone into North, South, East, West sectors radiating from center
   const directionalQuadrants = useMemo(() => {
     const activeZone =
-      selectedZone ||
-      zones.find((z) => z.city_name.toLowerCase() === selectedCity.name.toLowerCase()) ||
-      zones[0]
+      zones.find((zone) => zone.id === selectedZone?.id && zone.city_name.toLowerCase() === selectedCity.name.toLowerCase()) ||
+      zones.find((zone) => zone.city_name.toLowerCase() === selectedCity.name.toLowerCase())
 
     if (!activeZone || !activeZone.polygon_coordinates || activeZone.polygon_coordinates.length < 3) {
       return null
@@ -655,6 +560,7 @@ export default function ZonalMaps() {
     if (!showZones) return
 
     const visibleZones = zones.filter((z) => {
+      if (z.city_name.toLowerCase() !== selectedCity.name.toLowerCase()) return false
       if (filterByViewport && viewportBounds && z.polygon_coordinates) {
         return z.polygon_coordinates.some((pt) => viewportBounds.contains([pt[0], pt[1]]))
       }
@@ -677,8 +583,8 @@ export default function ZonalMaps() {
 
       poly.bindTooltip(
         `<div class="cy-zone-tooltip">
-          <strong>${z.zone_name}</strong>
-          <span>${z.city_name} · ${z.dispatch_radius_km || 5} km dispatch</span>
+          <strong>${escapeMapText(String(z.zone_name))}</strong>
+          <span>${escapeMapText(String(z.city_name))} · ${escapeMapText(String(z.dispatch_radius_km || 5))} km dispatch</span>
         </div>`,
         { permanent: false, sticky: true, className: 'cy-leaflet-zone-tooltip' },
       )
@@ -719,7 +625,7 @@ export default function ZonalMaps() {
       const customIcon = L.divIcon({
         className: 'cy-driver-marker-wrapper',
         html: `
-          <div class="cy-driver-marker cy-driver-marker--${statusClass}" title="${driver.name}">
+          <div class="cy-driver-marker cy-driver-marker--${statusClass}" title="${escapeMapText(String(driver.name))}">
             <div class="cy-driver-marker__pulse"></div>
             <div class="cy-driver-marker__icon">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -743,27 +649,27 @@ export default function ZonalMaps() {
         <div class="cy-driver-popup">
           <div class="cy-driver-popup__header">
             <div>
-              <div class="cy-driver-popup__name">${driver.name}</div>
-              <div class="cy-driver-popup__id">${driver.id} · ${driver.vehicleType}</div>
+              <div class="cy-driver-popup__name">${escapeMapText(String(driver.name))}</div>
+              <div class="cy-driver-popup__id">${escapeMapText(String(driver.id))} · ${escapeMapText(String(driver.vehicleType))}</div>
             </div>
             <span class="cy-driver-popup__status cy-driver-popup__status--${statusClass}">${driver.status}</span>
           </div>
           <div class="cy-driver-popup__body">
             <div class="cy-driver-popup__row">
               <span class="cy-driver-popup__label">Vehicle:</span>
-              <span class="cy-driver-popup__val">${driver.vehicleNumber}</span>
+              <span class="cy-driver-popup__val">${escapeMapText(String(driver.vehicleNumber))}</span>
             </div>
             <div class="cy-driver-popup__row">
               <span class="cy-driver-popup__label">Phone:</span>
-              <a href="tel:${driver.phone}" class="cy-driver-popup__phone">${driver.phone}</a>
+              <a href="tel:${driver.phone.replace(/[^+0-9]/g, "")}" class="cy-driver-popup__phone">${escapeMapText(String(driver.phone))}</a>
             </div>
             <div class="cy-driver-popup__row">
               <span class="cy-driver-popup__label">Telemetry:</span>
-              <span class="cy-driver-popup__val">${driver.speedKmph} km/h · ${driver.batteryPct}% Battery</span>
+              <span class="cy-driver-popup__val">${driver.speedKmph == null ? 'Unavailable' : driver.speedKmph + ' km/h'}</span>
             </div>
             ${
               driver.currentTripId
-                ? `<div class="cy-driver-popup__trip">Active Order: <strong>${driver.currentTripId}</strong></div>`
+                ? `<div class="cy-driver-popup__trip">Active Order: <strong>${escapeMapText(String(driver.currentTripId))}</strong></div>`
                 : ''
             }
           </div>
@@ -869,29 +775,6 @@ export default function ZonalMaps() {
     }
   }
 
-  const handleRefreshFleet = async () => {
-    setRefreshing(true)
-    await loadFleetData()
-    if (!isLiveFleet) {
-      setDrivers((prev) =>
-        prev.map((d) => ({
-          ...d,
-          lat: Number((d.lat + (Math.random() - 0.5) * 0.003).toFixed(5)),
-          lng: Number((d.lng + (Math.random() - 0.5) * 0.003).toFixed(5)),
-          speedKmph: d.status === 'Online' ? Math.floor(Math.random() * 30 + 10) : 0,
-          lastUpdated: 'Just now',
-        })),
-      )
-    }
-    setRefreshing(false)
-    toast({
-      title: isLiveFleet ? 'Live GPS telemetry updated' : 'Simulated fleet synced',
-      description: isLiveFleet
-        ? `Loaded active GPS fixes from database.`
-        : `Showing simulated test fleet (no live mobile drivers currently streaming GPS).`,
-      tone: isLiveFleet ? 'success' : 'info',
-    })
-  }
 
   return (
     <div className="zonal-maps cy-page">
@@ -905,11 +788,10 @@ export default function ZonalMaps() {
         ]}
         actions={
           <div className="zonal-header-actions">
-            {/* Live Telemetry Mode Indicator */}
-            <div className={`zonal-fleet-tag ${isLiveFleet ? 'zonal-fleet-tag--live' : 'zonal-fleet-tag--sim'}`}>
-              <span className="zonal-fleet-tag__dot" />
-              {isLiveFleet ? 'Live GPS (Database)' : 'Demo Fleet (Simulated)'}
-            </div>
+            <StatusPill status={
+              !canViewFleet ? 'Tracking restricted' : refreshing ? 'Loading GPS' :
+                fleetError ? 'GPS unavailable' : 'GPS locations'
+            } />
 
             {/* City Selector */}
             <div className="zonal-city-selector">
@@ -922,7 +804,7 @@ export default function ZonalMaps() {
                 value={selectedCity.name}
                 onChange={(e) => handleCityChange(e.target.value)}
               >
-                {SUPPORTED_CITIES.map((c) => (
+                {cityOptions.map((c) => (
                   <option key={c.id} value={c.name}>
                     {c.name} ({c.state})
                   </option>
@@ -944,12 +826,12 @@ export default function ZonalMaps() {
               ))}
             </select>
 
-            <Button variant="secondary" onClick={handleRefreshFleet} disabled={refreshing}>
+            <Button variant="secondary" onClick={() => setRefreshVersion((version) => version + 1)} disabled={refreshing || savingZone}>
               <RefreshCw size={15} className={refreshing ? 'cy-spin' : ''} />
-              {refreshing ? 'Updating…' : 'Sync Fleet'}
+              {refreshing ? 'Updating…' : 'Refresh data'}
             </Button>
 
-            {!isDrawing ? (
+            {canEditZones && (!isDrawing ? (
               <Button
                 variant="primary"
                 onClick={() => {
@@ -971,17 +853,20 @@ export default function ZonalMaps() {
                 <XCircle size={16} />
                 Cancel Drawing
               </Button>
-            )}
+            ))}
           </div>
         }
       />
+
+      {zoneError ? <p role="alert">Service zones could not be loaded. Refresh to retry.</p> : null}
+      {fleetError ? <p role="alert">Driver locations could not be loaded. Refresh to retry.</p> : null}
 
       {/* Top Operational Metrics Bar */}
       <div className="zonal-summary-bar">
         <div className="zonal-metric-card">
           <div className="zonal-metric-card__info">
             <span className="zonal-metric-card__label">Active Service Zones</span>
-            <span className="zonal-metric-card__value">{filteredZones.length}</span>
+            <span className="zonal-metric-card__value">{refreshing || zoneError ? '—' : filteredZones.length}</span>
             <span className="zonal-metric-card__sub">{selectedCity.name} Operational Boundaries</span>
           </div>
           <div className="zonal-metric-card__icon zonal-metric-card__icon--blue">
@@ -992,9 +877,9 @@ export default function ZonalMaps() {
         <div className="zonal-metric-card">
           <div className="zonal-metric-card__info">
             <span className="zonal-metric-card__label">Drivers in Viewport</span>
-            <span className="zonal-metric-card__value">{cityFleetStats.total}</span>
+            <span className="zonal-metric-card__value">{refreshing || fleetError || !canViewFleet ? '—' : cityFleetStats.total}</span>
             <span className="zonal-metric-card__sub">
-              {cityFleetStats.available} Available · {cityFleetStats.busy} On Trip
+              {!refreshing && !fleetError && canViewFleet ? cityFleetStats.available + ' Available · ' + cityFleetStats.busy + ' On Trip' : 'Driver data unavailable'}
             </span>
           </div>
           <div className="zonal-metric-card__icon zonal-metric-card__icon--green">
@@ -1418,7 +1303,7 @@ export default function ZonalMaps() {
                   <div className="zonal-items-list">
                     {filteredZones.length === 0 ? (
                       <div className="zonal-empty">
-                        No service zones found for {selectedCity.name}. Click "Draw Polygon Zone" to create one.
+                        {refreshing ? 'Loading service zones…' : zoneError ? 'Service zones unavailable.' : 'No service zones found.'}
                       </div>
                     ) : (
                       filteredZones.map((zone) => {
@@ -1468,7 +1353,7 @@ export default function ZonalMaps() {
                               >
                                 <Navigation size={13} /> Focus
                               </Button>
-                              <Button
+                              {canEditZones ? <Button
                                 variant="secondary"
                                 className="cy-btn--danger"
                                 size="sm"
@@ -1479,7 +1364,7 @@ export default function ZonalMaps() {
                                 title="Delete zone"
                               >
                                 <Trash2 size={13} />
-                              </Button>
+                              </Button> : null}
                             </div>
                           </div>
                         )
@@ -1505,7 +1390,7 @@ export default function ZonalMaps() {
 
                   <div className="zonal-items-list">
                     {filteredDrivers.length === 0 ? (
-                      <div className="zonal-empty">No drivers in this city or viewport.</div>
+                      <div className="zonal-empty">{!canViewFleet ? 'Tracking restricted.' : refreshing ? 'Loading locations…' : fleetError ? 'Locations unavailable.' : 'No drivers in this city or viewport.'}</div>
                     ) : (
                       filteredDrivers.map((driver) => {
                         const isOnline = driver.status === 'Online'
@@ -1533,7 +1418,7 @@ export default function ZonalMaps() {
                                 <Phone size={12} /> {driver.phone}
                               </span>
                               <span>
-                                <Radio size={12} /> {driver.speedKmph} km/h
+                                <Radio size={12} /> {driver.speedKmph == null ? "—" : driver.speedKmph + " km/h"}
                               </span>
                             </div>
                           </div>

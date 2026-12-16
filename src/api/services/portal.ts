@@ -1,6 +1,8 @@
-import { api, getApiErrorMessage, isForbidden, unwrapList, unwrapRecord } from '../client'
+import { api, fetchAllPages, getApiErrorMessage, isForbidden, unwrapList, unwrapRecord } from '../client'
+import { isUnknown } from '../pagination'
 import { cachedQuery, invalidateCache } from '../../lib/queryCache'
 import type { PortalDocumentReviewStatus } from './documentReview'
+import { listZoneDriverLocations } from './serviceZones'
 
 export type PortalOverview = {
   total_bookings: number
@@ -42,6 +44,8 @@ export type PortalDriverRow = {
   is_favorite?: boolean
   is_blocked?: boolean
   block_reason?: string
+  is_temporarily_suspended?: boolean
+  active_suspension?: PortalUserSuspension | null
   documents?: Array<{
     id?: string
     type: string
@@ -75,6 +79,8 @@ export type PortalCustomerRow = {
   highest_severity?: 'warning' | 'high' | 'review' | null
   is_blocked?: boolean
   block_reason?: string
+  is_temporarily_suspended?: boolean
+  active_suspension?: PortalUserSuspension | null
 }
 
 export type FlaggedCustomerRow = {
@@ -272,8 +278,7 @@ export async function fetchDriverLocations(): Promise<unknown[] | null> {
     'GET:/tracking/driver-locations',
     async () => {
       try {
-        const { data } = await api.get('/tracking/driver-locations/')
-        return unwrapList<unknown>(data)
+        return await listZoneDriverLocations()
       } catch (error) {
         if (isForbidden(error)) return null
         throw error
@@ -283,23 +288,27 @@ export async function fetchDriverLocations(): Promise<unknown[] | null> {
   )
 }
 
-export async function fetchWallets(): Promise<unknown[] | null> {
-  try {
-    const { data } = await api.get('/wallets/')
-    return unwrapList<unknown>(data)
-  } catch (error) {
-    if (isForbidden(error)) return null
-    throw error
-  }
+export async function fetchWallets(): Promise<unknown[]> {
+  return fetchAllPages<unknown>('/wallets/', { page_size: 200 }, isUnknown, (wallet) => {
+    if (typeof wallet !== 'object' || wallet === null || !('id' in wallet) || typeof wallet.id !== 'string') {
+      throw new Error('The wallet endpoint returned a row without an id.')
+    }
+    return wallet.id
+  })
 }
 
 export async function fetchWalletTransactions(): Promise<unknown[]> {
-  try {
-    const { data } = await api.get('/wallet-transactions/')
-    return unwrapList<unknown>(data)
-  } catch {
-    return []
-  }
+  return fetchAllPages<unknown>('/wallet-transactions/', { page_size: 200 }, isUnknown, (transaction) => {
+    if (
+      typeof transaction !== 'object' ||
+      transaction === null ||
+      !('id' in transaction) ||
+      typeof transaction.id !== 'string'
+    ) {
+      throw new Error('The wallet transaction endpoint returned a row without an id.')
+    }
+    return transaction.id
+  })
 }
 
 export async function createPortalDriver(payload: {
@@ -349,6 +358,94 @@ export async function reviewPortalDocument(
   }
 }
 
+export type PortalActorSummary = {
+  id: string
+  phone: string
+  name: string
+  role: string
+}
+
+export type PortalSuspensionCategory =
+  | 'behavior_misconduct'
+  | 'safety_incident'
+  | 'abuse_fraud'
+  | 'cancellation_abuse'
+  | 'operational_disruption'
+  | 'other'
+
+export type PortalSuspensionEscalation = {
+  id: string
+  suspension_id: string
+  user_id: string
+  user: PortalActorSummary | null
+  requested_by: PortalActorSummary | null
+  requested_by_role: string
+  requested_additional_hours: number
+  reason: string
+  incident_reference: string
+  support_ticket_id: string | null
+  support_ticket_code: string
+  status: 'pending' | 'approved' | 'rejected' | 'withdrawn' | 'expired'
+  reviewed_by: PortalActorSummary | null
+  reviewed_by_role: string
+  reviewed_at: string | null
+  decision_reason: string
+  approved_additional_hours: number | null
+  previous_expires_at: string | null
+  approved_expires_at: string | null
+  created_at: string | null
+  suspension?: PortalUserSuspension
+}
+
+export type PortalUserSuspension = {
+  id: string
+  user_id: string
+  user: PortalActorSummary | null
+  category: PortalSuspensionCategory
+  category_label: string
+  reason: string
+  internal_notes: string
+  incident_reference: string
+  support_ticket_id: string | null
+  support_ticket_code: string
+  initiated_by: PortalActorSummary | null
+  initiated_by_role: string
+  suspension_type: 'temporary_24h' | 'extended'
+  status: 'active' | 'expired' | 'lifted'
+  duration_hours: number
+  starts_at: string | null
+  expires_at: string | null
+  remaining_seconds: number
+  expired_at: string | null
+  lifted_at: string | null
+  lifted_by: PortalActorSummary | null
+  lift_reason: string
+  city_snapshot: string
+  pending_escalation: PortalSuspensionEscalation | null
+  escalations: PortalSuspensionEscalation[]
+  created_at: string | null
+}
+
+export type PortalSuspensionAuditEvent = {
+  id: string
+  suspension_id: string
+  escalation_id: string | null
+  user_id: string
+  actor: PortalActorSummary | null
+  event_type: string
+  reason: string
+  previous_expires_at: string | null
+  new_expires_at: string | null
+  metadata: Record<string, unknown>
+  created_at: string | null
+}
+
+export type PortalSuspensionPolicy = {
+  max_ops_temporary_hours: number
+  max_extended_additional_hours: number
+  repeat_cooldown_days: number
+}
+
 export type PortalBlockEvent = {
   id: string
   user_id: string
@@ -368,7 +465,12 @@ export type PortalBlockStatus = {
   block_reason: string
   blocked_at: string | null
   blocked_by_phone: string | null
+  is_temporarily_suspended?: boolean
+  active_suspension?: PortalUserSuspension | null
   history: PortalBlockEvent[]
+  suspensions?: PortalUserSuspension[]
+  suspension_audit_events?: PortalSuspensionAuditEvent[]
+  policy?: PortalSuspensionPolicy
 }
 
 export async function fetchPortalUserBlockStatus(userId: string): Promise<PortalBlockStatus> {
@@ -376,7 +478,10 @@ export async function fetchPortalUserBlockStatus(userId: string): Promise<Portal
   return data
 }
 
-export type PortalUserBlockRow = Omit<PortalBlockStatus, 'history'>
+export type PortalUserBlockRow = Omit<
+  PortalBlockStatus,
+  'history' | 'suspensions' | 'suspension_audit_events' | 'policy'
+>
 
 export async function searchPortalUsers(search: string, blocked?: boolean): Promise<PortalUserBlockRow[]> {
   const { data } = await api.get<{ results: PortalUserBlockRow[]; count?: number }>('/admin/portal/users/', {
@@ -388,12 +493,17 @@ export async function searchPortalUsers(search: string, blocked?: boolean): Prom
   return data.results ?? []
 }
 
+function invalidateModerationCaches() {
+  invalidateCache('GET:/admin/portal/customers')
+  invalidateCache('GET:/admin/portal/drivers')
+  invalidateCache('GET:/admin/portal/users')
+  invalidateCache('GET:/admin/portal/suspensions')
+}
+
 async function postUserBlockAction(userId: string, action: 'block' | 'unblock', reason: string) {
   try {
     const { data } = await api.post<PortalBlockStatus>(`/admin/portal/users/${userId}/${action}/`, { reason })
-    invalidateCache('GET:/admin/portal/customers')
-    invalidateCache('GET:/admin/portal/drivers')
-    invalidateCache('GET:/admin/portal/users')
+    invalidateModerationCaches()
     return data
   } catch (error) {
     throw new Error(getApiErrorMessage(error))
@@ -406,6 +516,178 @@ export function blockPortalUser(userId: string, reason: string) {
 
 export function unblockPortalUser(userId: string, reason: string) {
   return postUserBlockAction(userId, 'unblock', reason)
+}
+
+export async function suspendPortalUser(
+  userId: string,
+  payload: {
+    category: PortalSuspensionCategory
+    duration_hours: number
+    reason: string
+    internal_notes?: string
+    incident_reference?: string
+    support_ticket_id?: string
+  },
+): Promise<PortalBlockStatus & { suspension: PortalUserSuspension }> {
+  try {
+    const { data } = await api.post<PortalBlockStatus & { suspension: PortalUserSuspension }>(
+      `/admin/portal/users/${userId}/suspend/`,
+      payload,
+    )
+    invalidateModerationCaches()
+    return data
+  } catch (error) {
+    throw new Error(getApiErrorMessage(error))
+  }
+}
+
+export async function escalatePortalUserSuspension(
+  userId: string,
+  payload: {
+    additional_hours: number
+    reason: string
+    suspension_id?: string
+    incident_reference?: string
+    support_ticket_id?: string
+  },
+): Promise<{ escalation: PortalSuspensionEscalation }> {
+  try {
+    const { data } = await api.post<{ escalation: PortalSuspensionEscalation }>(
+      `/admin/portal/users/${userId}/escalate/`,
+      payload,
+    )
+    invalidateModerationCaches()
+    return data
+  } catch (error) {
+    throw new Error(getApiErrorMessage(error))
+  }
+}
+
+export async function reviewPortalSuspensionEscalation(
+  escalationId: string,
+  payload: {
+    decision: 'approve' | 'reject'
+    decision_reason: string
+    approved_additional_hours?: number
+  },
+): Promise<{ escalation: PortalSuspensionEscalation; suspension: PortalUserSuspension }> {
+  try {
+    const { data } = await api.post<{ escalation: PortalSuspensionEscalation; suspension: PortalUserSuspension }>(
+      `/admin/portal/suspensions/escalations/${escalationId}/review/`,
+      payload,
+    )
+    invalidateModerationCaches()
+    return data
+  } catch (error) {
+    throw new Error(getApiErrorMessage(error))
+  }
+}
+
+export async function reinstatePortalUser(
+  userId: string,
+  reason: string,
+): Promise<PortalBlockStatus & { suspension: PortalUserSuspension }> {
+  try {
+    const { data } = await api.post<PortalBlockStatus & { suspension: PortalUserSuspension }>(
+      `/admin/portal/users/${userId}/reinstate/`,
+      { reason },
+    )
+    invalidateModerationCaches()
+    return data
+  } catch (error) {
+    throw new Error(getApiErrorMessage(error))
+  }
+}
+
+export async function fetchPortalSuspensions(params?: {
+  status?: string
+  search?: string
+  city?: string
+}): Promise<{ results: PortalUserSuspension[]; policy?: PortalSuspensionPolicy }> {
+  const { data } = await api.get<{
+    count?: number
+    results?: PortalUserSuspension[]
+    policy?: PortalSuspensionPolicy
+  }>('/admin/portal/suspensions/', { params })
+  return { results: data.results ?? [], policy: data.policy }
+}
+
+export async function fetchPortalSuspensionEscalations(params?: {
+  status?: string
+  city?: string
+}): Promise<PortalSuspensionEscalation[]> {
+  const { data } = await api.get<{ count?: number; results?: PortalSuspensionEscalation[] }>(
+    '/admin/portal/suspensions/escalations/',
+    { params },
+  )
+  return data.results ?? []
+}
+
+export type FleetOwnerRow = {
+  id: string
+  business_name: string
+  kyc_status: string
+  kyc_rejection_reason: string
+  driver_count: number
+  vehicle_count: number
+  approval_available: boolean
+}
+
+export type FleetDecisionFlags = {
+  can_approve_owner_kyc: boolean
+  can_reject_owner_kyc: boolean
+  can_approve_documents: boolean
+  can_reject_documents: boolean
+}
+
+export async function fetchFleetOwners(params: { q?: string; kyc_status?: string }): Promise<{
+  owners: FleetOwnerRow[]
+  flags: FleetDecisionFlags
+}> {
+  const { data } = await api.get('/admin/portal/fleet-owners/', { params })
+  const payload = unwrapRecord<{ owners: FleetOwnerRow[] } & FleetDecisionFlags>(data)
+  return {
+    owners: payload.owners ?? [],
+    flags: {
+      can_approve_owner_kyc: Boolean(payload.can_approve_owner_kyc),
+      can_reject_owner_kyc: Boolean(payload.can_reject_owner_kyc),
+      can_approve_documents: Boolean(payload.can_approve_documents),
+      can_reject_documents: Boolean(payload.can_reject_documents),
+    },
+  }
+}
+
+export async function decideFleetOwnerKyc(id: string, action: 'approve' | 'reject', reason?: string): Promise<void> {
+  await api.post(`/admin/portal/fleet-owners/${id}/kyc/${action}/`, reason ? { reason } : {})
+}
+
+export async function decideFleetDocument(id: string, action: 'approve' | 'reject', reason?: string): Promise<void> {
+  await api.post(`/admin/portal/fleet-vehicle-documents/${id}/${action}/`, reason ? { reason } : {})
+}
+
+export async function openFleetOwnerDocument(ownerId: string, documentId: string): Promise<void> {
+  const { data } = await api.get(`/admin/portal/fleet-owners/${ownerId}/documents/${documentId}/access/`)
+  const payload = unwrapRecord<{ download_url?: string | null }>(data)
+  if (payload.download_url) window.open(payload.download_url, '_blank', 'noopener,noreferrer')
+}
+
+export async function fetchFleetOwnerDetail(id: string): Promise<Record<string, unknown>> {
+  const { data } = await api.get(`/admin/portal/fleet-owners/${id}/`)
+  return unwrapRecord<Record<string, unknown>>(data)
+}
+
+export async function fetchFleetVehicleDocuments(status?: string): Promise<Record<string, unknown>[]> {
+  const { data } = await api.get('/admin/portal/fleet-vehicle-documents/', {
+    params: status ? { status } : undefined,
+  })
+  const payload = unwrapRecord<{ documents: Record<string, unknown>[] }>(data)
+  return payload.documents ?? []
+}
+
+export async function openFleetDocument(id: string): Promise<void> {
+  const { data } = await api.get(`/admin/portal/fleet-vehicle-documents/${id}/access/`)
+  const payload = unwrapRecord<{ download_url?: string | null }>(data)
+  if (payload.download_url) window.open(payload.download_url, '_blank', 'noopener,noreferrer')
 }
 
 export async function fetchAuditLogsLegacy(): Promise<unknown[] | null> {

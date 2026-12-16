@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  X,
   Star,
   Phone,
   Mail,
@@ -16,15 +15,34 @@ import {
   Radio,
   Download,
   Eye,
+  CheckCircle2,
 } from 'lucide-react'
-import type { Driver, DriverDocument, DriverTrip } from '../data/driversData'
-import DocumentPreviewModal from './DocumentPreviewModal'
-import { fetchDriverBookingsAdmin } from '../api/services/adminData'
-import { bookingToDrawerTrip, downloadDriverDetailCsv } from '../lib/driverExport'
-import { useToast } from './Toast'
-import { invalidateCache } from '../lib/queryCache'
-import { UserBlockPanel } from './UserBlockPanel'
-import './DriverDrawer.css'
+import { toast } from 'sonner'
+import type { Driver, DriverDocument, DriverTrip } from '@/data/driversData'
+import DocumentPreviewModal from '@/components/DocumentPreviewModal'
+import { fetchDriverBookingsAdmin } from '@/api/services/adminData'
+import { bookingToDrawerTrip, downloadDriverDetailCsv } from '@/lib/driverExport'
+import { invalidateCache } from '@/lib/queryCache'
+import { UserBlockPanel } from '@/components/UserBlockPanel'
+import { StatusBadge } from '@/components/shared/StatusBadge'
+import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+} from '@/components/ui/sheet'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 interface DriverDrawerProps {
   driver: Driver | null
@@ -38,14 +56,6 @@ function formatWallet(amount: number) {
   return `₹${amount.toLocaleString('en-IN')}`
 }
 
-function statusClass(status: string) {
-  return `driver-status driver-status--${status.toLowerCase().replace(/\s+/g, '-')}`
-}
-
-function docStatusClass(status: string) {
-  return `doc-status doc-status--${status.toLowerCase().replace(/\s+/g, '-')}`
-}
-
 export default function DriverDrawer({
   driver,
   open,
@@ -53,24 +63,10 @@ export default function DriverDrawer({
   onApproveKyc,
   approvingKyc = false,
 }: DriverDrawerProps) {
-  const { toast } = useToast()
   const [trips, setTrips] = useState<DriverTrip[]>([])
   const [tripsLoading, setTripsLoading] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [previewDoc, setPreviewDoc] = useState<DriverDocument | null>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKey)
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      document.body.style.overflow = ''
-    }
-  }, [open, onClose])
 
   useEffect(() => {
     if (!open || !driver) {
@@ -100,17 +96,14 @@ export default function DriverDrawer({
     try {
       invalidateCache('GET:/bookings')
       const result = await downloadDriverDetailCsv(driver)
-      toast({
-        title: 'Driver data downloaded',
+      toast.success('Driver data downloaded', {
         description: result.trips
           ? `${result.trips} trip${result.trips === 1 ? '' : 's'} plus profile details saved as CSV.`
           : 'Profile details saved. No trips found for this driver yet.',
       })
     } catch (err) {
-      toast({
-        title: 'Download failed',
+      toast.error('Download failed', {
         description: err instanceof Error ? err.message : 'Could not fetch this driver’s trips.',
-        tone: 'error',
       })
     } finally {
       setDownloading(false)
@@ -120,442 +113,452 @@ export default function DriverDrawer({
   if (!driver) return null
 
   const visibleTrips = trips.length ? trips : driver.recentTrips
+  const displayId = driver.displayId ?? `DRV-${driver.id.replace(/-/g, '').slice(-6).toUpperCase()}`
 
   return (
     <>
-      <div
-        className={`driver-drawer-overlay ${open ? 'driver-drawer-overlay--open' : ''}`}
-        onClick={onClose}
-        aria-hidden={!open}
-      />
-      <aside
-        className={`driver-drawer ${open ? 'driver-drawer--open' : ''}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={`${driver.name} profile`}
-      >
-        <header className="driver-drawer__header">
-          <div className="driver-drawer__identity">
-            <div
-              className="driver-drawer__avatar"
-              style={{ background: `${driver.accent}18`, color: driver.accent }}
-              aria-hidden
-            >
-              {driver.initials}
-            </div>
-            <div>
-              <h2 className="driver-drawer__name">
-                {driver.name}
-                {driver.isFavorite ? (
-                  <span className="driver-favorite-badge">Favorite</span>
-                ) : null}
-              </h2>
-              <p className="driver-drawer__id">{driver.displayId ?? `DRV-${driver.id.replace(/-/g, '').slice(-6).toUpperCase()}`}</p>
-            </div>
-          </div>
-          <div className="driver-drawer__header-actions">
-            <span className={statusClass(driver.status)}>{driver.status}</span>
-            <button
-              type="button"
-              className="driver-drawer__download-icon"
-              onClick={handleDownload}
-              disabled={downloading}
-              title="Download all driver data as CSV"
-              aria-label="Download all driver data as CSV"
-            >
-              <Download size={16} />
-            </button>
-            <button
-              type="button"
-              className="driver-drawer__close"
-              onClick={onClose}
-              aria-label="Close drawer"
-            >
-              <X size={18} />
-            </button>
-          </div>
-        </header>
-
-        <div className="driver-drawer__body">
-          {driver.userId ? <UserBlockPanel userId={driver.userId} /> : null}
-          <section className="drawer-section">
-            <h3 className="drawer-section__title">
-              <UserRound size={15} /> Driver Profile
-            </h3>
-            {(driver.status === 'New' || driver.status === 'Pending KYC') && (
-              <p className="drawer-section__meta">
-                {driver.status === 'New'
-                  ? 'New registration — onboarding not completed yet.'
-                  : 'Onboarding submitted — KYC review pending.'}
-              </p>
-            )}
-            {driver.status === 'Pending KYC' && onApproveKyc ? (
-              <button
-                type="button"
-                className="driver-drawer__approve-kyc"
-                disabled={approvingKyc}
-                onClick={() => onApproveKyc(driver)}
-              >
-                {approvingKyc ? 'Approving…' : 'Approve KYC'}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="driver-drawer__download"
-              onClick={handleDownload}
-              disabled={downloading}
-            >
-              <Download size={15} strokeWidth={1.75} />
-              {downloading ? 'Downloading…' : 'Download all data (CSV)'}
-            </button>
-            {(driver.status === 'Online' || driver.status === 'Busy') ? (
-              <Link
-                to={`/live-tracking?filter=active&driver=${encodeURIComponent(driver.id)}`}
-                className="driver-drawer__live-link"
-              >
-                <Radio size={15} strokeWidth={1.75} />
-                View live location
-              </Link>
-            ) : (
-              <Link
-                to={`/live-tracking?driver=${encodeURIComponent(driver.id)}`}
-                className="driver-drawer__live-link driver-drawer__live-link--ghost"
-              >
-                <Radio size={15} strokeWidth={1.75} />
-                Open live map
-              </Link>
-            )}
-            <div className="drawer-grid">
-              <div className="drawer-field">
-                <span className="drawer-field__label">Phone</span>
-                <span className="drawer-field__value">
-                  <Phone size={13} /> {driver.driverPhone || driver.phone}
-                </span>
-              </div>
-              {driver.accountPhone && driver.accountPhone !== (driver.driverPhone || driver.phone) ? (
-                <div className="drawer-field">
-                  <span className="drawer-field__label">Login phone</span>
-                  <span className="drawer-field__value">
-                    <Phone size={13} /> {driver.accountPhone}
-                  </span>
+      <Sheet open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
+        <SheetContent side="right" className="w-full max-w-2xl p-0 sm:w-[600px]">
+          {/* Header */}
+          <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-5 py-4 pr-12">
+            <div className="flex min-w-0 items-center gap-3">
+              <Avatar className="h-11 w-11">
+                <AvatarFallback
+                  style={{ backgroundColor: `${driver.accent}18`, color: driver.accent }}
+                >
+                  {driver.initials}
+                </AvatarFallback>
+              </Avatar>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <SheetTitle className="truncate text-base">{driver.name}</SheetTitle>
+                  {driver.isFavorite ? <Badge variant="warning">Favorite</Badge> : null}
                 </div>
+                <SheetDescription className="font-mono text-xs">{displayId}</SheetDescription>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <StatusBadge status={driver.status} tone={driver.status} />
+              <Button
+                variant="outline"
+                size="icon"
+                className="h-8 w-8"
+                onClick={handleDownload}
+                disabled={downloading}
+                title="Download all driver data as CSV"
+                aria-label="Download all driver data as CSV"
+              >
+                <Download className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </header>
+
+          {/* Body */}
+          <div className="flex-1 overflow-y-auto p-5 space-y-5">
+            {driver.userId ? <UserBlockPanel userId={driver.userId} /> : null}
+
+            {/* Quick actions bar */}
+            <div className="flex flex-wrap items-center gap-2">
+              {driver.status === 'Pending KYC' && onApproveKyc ? (
+                <Button size="sm" disabled={approvingKyc} onClick={() => onApproveKyc(driver)}>
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {approvingKyc ? 'Approving…' : 'Approve KYC'}
+                </Button>
               ) : null}
-              <div className="drawer-field">
-                <span className="drawer-field__label">Email</span>
-                <span className="drawer-field__value">
-                  <Mail size={13} /> {driver.email}
-                </span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">City</span>
-                <span className="drawer-field__value">
-                  <MapPin size={13} /> {driver.city}
-                </span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">Joined</span>
-                <span className="drawer-field__value">{driver.joined}</span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">Experience</span>
-                <span className="drawer-field__value">{driver.experience}</span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">Rating</span>
-                <span className="drawer-field__value drawer-field__value--rating">
-                  {driver.rating > 0 ? (
-                    <>
-                      <Star size={13} fill="#f59e0b" color="#f59e0b" /> {driver.rating.toFixed(2)}
-                      {driver.ratingCount ? ` (${driver.ratingCount})` : ''}
-                    </>
-                  ) : (
-                    'Not rated yet'
-                  )}
-                </span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">Customer Feedback</span>
+              <Button variant="outline" size="sm" onClick={handleDownload} disabled={downloading}>
+                <Download className="h-3.5 w-3.5" />
+                {downloading ? 'Downloading…' : 'Download CSV'}
+              </Button>
+              <Button variant="outline" size="sm" asChild>
+                <Link
+                  to={
+                    driver.status === 'Online' || driver.status === 'Busy'
+                      ? `/live-tracking?filter=active&driver=${encodeURIComponent(driver.id)}`
+                      : `/live-tracking?driver=${encodeURIComponent(driver.id)}`
+                  }
+                  onClick={onClose}
+                >
+                  <Radio className="h-3.5 w-3.5" />
+                  {driver.status === 'Online' || driver.status === 'Busy'
+                    ? 'View live location'
+                    : 'Open live map'}
+                </Link>
+              </Button>
+              <Button variant="ghost" size="sm" asChild>
                 <Link
                   to={`/driver-ratings?driver_id=${encodeURIComponent(driver.id)}`}
                   onClick={onClose}
-                  className="drawer-field__value"
-                  style={{ color: '#2563eb', fontWeight: 600, textDecoration: 'none' }}
+                  className="text-primary"
                 >
+                  <Star className="h-3.5 w-3.5" />
                   View Customer Feedback →
                 </Link>
-              </div>
+              </Button>
             </div>
-          </section>
 
-          <section className="drawer-section">
-            <h3 className="drawer-section__title">
-              <FileText size={15} /> Documents
-            </h3>
-            <div className="drawer-table-wrap">
-              <table className="drawer-table">
-                <thead>
-                  <tr>
-                    <th>Type</th>
-                    <th>Number</th>
-                    <th>Expiry</th>
-                    <th>Status</th>
-                    <th>Preview</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {driver.documents.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="drawer-table__secondary">No KYC documents uploaded yet.</td>
-                    </tr>
-                  ) : (
-                    driver.documents.map((doc) => (
-                      <tr key={doc.id || doc.type}>
-                        <td>{doc.type}</td>
-                        <td className="drawer-mono">{doc.number}</td>
-                        <td>{doc.expiry}</td>
-                        <td>
-                          <span className={docStatusClass(doc.status)}>{doc.status}</span>
-                        </td>
-                        <td>
-                          {doc.fileUrl ? (
-                            <button
-                              type="button"
-                              className="drawer-action-link"
-                              onClick={() => setPreviewDoc(doc)}
-                              aria-label={`Preview ${doc.type}`}
-                            >
-                              <Eye size={13} /> View
-                            </button>
-                          ) : (
-                            <span className="drawer-table__secondary">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+            <Tabs defaultValue="profile">
+              <TabsList className="w-full justify-start overflow-x-auto">
+                <TabsTrigger value="profile">Profile</TabsTrigger>
+                <TabsTrigger value="kyc">KYC & Vehicle</TabsTrigger>
+                <TabsTrigger value="trips">Trips & Wallet</TabsTrigger>
+                <TabsTrigger value="activity">Performance</TabsTrigger>
+              </TabsList>
 
-          <section className="drawer-section">
-            <h3 className="drawer-section__title">
-              <Wallet size={15} /> Wallet
-            </h3>
-            <div className="drawer-wallet-balance">
-              <span>Available balance</span>
-              <strong>{formatWallet(driver.wallet)}</strong>
-            </div>
-            <ul className="drawer-timeline">
-              {driver.walletHistory.map((item) => (
-                <li key={`${item.label}-${item.time}`} className="drawer-timeline__item">
-                  <div>
-                    <p className="drawer-timeline__text">{item.label}</p>
-                    <span className="drawer-timeline__time">{item.time}</span>
+              <TabsContent value="profile" className="space-y-4">
+                {(driver.status === 'New' || driver.status === 'Pending KYC') && (
+                  <p className="rounded-xl border border-border bg-muted/50 px-3.5 py-2.5 text-xs text-muted-foreground">
+                    {driver.status === 'New'
+                      ? 'New registration — onboarding not completed yet.'
+                      : 'Onboarding submitted — KYC review pending.'}
+                  </p>
+                )}
+
+                <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+                  <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    <UserRound className="h-3.5 w-3.5" /> Contact & Profile
+                  </h3>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Phone</p>
+                      <p className="mt-0.5 flex items-center gap-1.5 text-sm font-medium text-foreground">
+                        <Phone className="h-3.5 w-3.5 text-muted-foreground" />
+                        {driver.driverPhone || driver.phone}
+                      </p>
+                    </div>
+                    {driver.accountPhone && driver.accountPhone !== (driver.driverPhone || driver.phone) ? (
+                      <div>
+                        <p className="text-[11px] text-muted-foreground">Login phone</p>
+                        <p className="mt-0.5 flex items-center gap-1.5 text-sm font-medium text-foreground">
+                          <Phone className="h-3.5 w-3.5 text-muted-foreground" />
+                          {driver.accountPhone}
+                        </p>
+                      </div>
+                    ) : null}
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Email</p>
+                      <p className="mt-0.5 flex items-center gap-1.5 text-sm font-medium text-foreground">
+                        <Mail className="h-3.5 w-3.5 text-muted-foreground" />
+                        {driver.email}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">City</p>
+                      <p className="mt-0.5 flex items-center gap-1.5 text-sm font-medium text-foreground">
+                        <MapPin className="h-3.5 w-3.5 text-muted-foreground" />
+                        {driver.city}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Joined</p>
+                      <p className="mt-0.5 text-sm font-medium text-foreground">{driver.joined}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Experience</p>
+                      <p className="mt-0.5 text-sm font-medium text-foreground">{driver.experience}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Rating</p>
+                      <p className="mt-0.5 flex items-center gap-1 text-sm font-medium text-foreground tabular-nums">
+                        {driver.rating > 0 ? (
+                          <>
+                            <Star className="h-3.5 w-3.5 fill-amber-500 text-amber-500" />
+                            {driver.rating.toFixed(2)}
+                            {driver.ratingCount ? ` (${driver.ratingCount})` : ''}
+                          </>
+                        ) : (
+                          'Not rated yet'
+                        )}
+                      </p>
+                    </div>
                   </div>
-                  <span
-                    className={`drawer-timeline__amount ${item.type === 'credit' ? 'is-credit' : 'is-debit'}`}
-                  >
-                    {item.amount}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </section>
+                </section>
 
-          <section className="drawer-section">
-            <h3 className="drawer-section__title">
-              <Route size={15} /> Trips
-            </h3>
-            <p className="drawer-section__meta">
-              {tripsLoading
-                ? 'Loading trips from backend…'
-                : `${(trips.length || driver.trips).toLocaleString('en-IN')} trips`}
-            </p>
-            <div className="drawer-table-wrap">
-              <table className="drawer-table">
-                <thead>
-                  <tr>
-                    <th>Trip</th>
-                    <th>From → To</th>
-                    <th>Fare</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleTrips.map((trip) => (
-                    <tr key={trip.id}>
-                      <td>
-                        <div className="drawer-table__primary">{trip.id}</div>
-                        <div className="drawer-table__secondary">{trip.date}</div>
-                      </td>
-                      <td>
-                        <div>{trip.route}</div>
-                        <div className="drawer-table__secondary">{trip.distance}</div>
-                      </td>
-                      <td className="drawer-mono">{trip.fare}</td>
-                      <td>
-                        <span className={docStatusClass(trip.status)}>{trip.status}</span>
-                      </td>
-                    </tr>
+                <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+                  <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    <Phone className="h-3.5 w-3.5" /> Emergency Contact
+                  </h3>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Name</p>
+                      <p className="mt-0.5 text-sm font-medium text-foreground">{driver.emergencyContact.name}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Relation</p>
+                      <p className="mt-0.5 text-sm font-medium text-foreground">{driver.emergencyContact.relation}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Phone</p>
+                      <p className="mt-0.5 text-sm font-medium text-foreground">{driver.emergencyContact.phone}</p>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+                  <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    <Building2 className="h-3.5 w-3.5" /> Bank Details
+                  </h3>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Account name</p>
+                      <p className="mt-0.5 text-sm font-medium text-foreground">{driver.bankDetails.accountName}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Bank</p>
+                      <p className="mt-0.5 text-sm font-medium text-foreground">{driver.bankDetails.bank}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Account</p>
+                      <p className="mt-0.5 font-mono text-xs text-foreground">{driver.bankDetails.accountNumber}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">IFSC</p>
+                      <p className="mt-0.5 font-mono text-xs text-foreground">{driver.bankDetails.ifsc}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">UPI</p>
+                      <p className="mt-0.5 font-mono text-xs text-foreground">{driver.bankDetails.upi}</p>
+                    </div>
+                  </div>
+                </section>
+              </TabsContent>
+
+              <TabsContent value="kyc" className="space-y-4">
+                <section className="rounded-xl border border-border bg-card overflow-hidden">
+                  <div className="border-b border-border px-4 py-3">
+                    <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      <FileText className="h-3.5 w-3.5" /> KYC Documents
+                    </h3>
+                  </div>
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead>Type</TableHead>
+                        <TableHead>Number</TableHead>
+                        <TableHead>Expiry</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead className="text-right">Preview</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {driver.documents.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={5} className="text-center text-xs text-muted-foreground">
+                            No KYC documents uploaded yet.
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        driver.documents.map((doc) => (
+                          <TableRow key={doc.id || doc.type}>
+                            <TableCell className="text-xs font-medium">{doc.type}</TableCell>
+                            <TableCell className="font-mono text-xs text-muted-foreground">{doc.number}</TableCell>
+                            <TableCell className="text-xs text-muted-foreground">{doc.expiry}</TableCell>
+                            <TableCell>
+                              <StatusBadge status={doc.status} tone={doc.status} />
+                            </TableCell>
+                            <TableCell className="text-right">
+                              {doc.fileUrl ? (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => setPreviewDoc(doc)}
+                                  aria-label={`Preview ${doc.type}`}
+                                >
+                                  <Eye className="h-3.5 w-3.5" />
+                                  View
+                                </Button>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">—</span>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        ))
+                      )}
+                    </TableBody>
+                  </Table>
+                </section>
+
+                <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+                  <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    <Car className="h-3.5 w-3.5" /> Vehicle Details
+                  </h3>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Make / Model</p>
+                      <p className="mt-0.5 text-sm font-medium text-foreground">
+                        {driver.vehicleDetails.make} {driver.vehicleDetails.model}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Plate</p>
+                      <p className="mt-0.5 font-mono text-xs font-medium text-foreground">
+                        {driver.vehicleDetails.plate}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Year / Color</p>
+                      <p className="mt-0.5 text-sm font-medium text-foreground">
+                        {driver.vehicleDetails.year} · {driver.vehicleDetails.color}
+                      </p>
+                    </div>
+                    {driver.vehicleDetails.fuelType ? (
+                      <div>
+                        <p className="text-[11px] text-muted-foreground">Fuel</p>
+                        <p className="mt-0.5 text-sm font-medium text-foreground">
+                          {driver.vehicleDetails.fuelType}
+                        </p>
+                      </div>
+                    ) : null}
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Insurance</p>
+                      <p className="mt-0.5 text-sm font-medium text-foreground">
+                        {driver.vehicleDetails.insurance}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Fitness</p>
+                      <p className="mt-0.5 text-sm font-medium text-foreground">
+                        {driver.vehicleDetails.fitness}
+                      </p>
+                    </div>
+                  </div>
+                </section>
+              </TabsContent>
+
+              <TabsContent value="trips" className="space-y-4">
+                <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      <Wallet className="h-3.5 w-3.5" /> Wallet
+                    </h3>
+                    <span className="text-lg font-bold tabular-nums text-foreground">
+                      {formatWallet(driver.wallet)}
+                    </span>
+                  </div>
+                  <ul className="divide-y divide-border">
+                    {driver.walletHistory.map((item) => (
+                      <li
+                        key={`${item.label}-${item.time}`}
+                        className="flex items-center justify-between py-2 text-xs"
+                      >
+                        <div>
+                          <p className="font-medium text-foreground">{item.label}</p>
+                          <p className="text-[11px] text-muted-foreground">{item.time}</p>
+                        </div>
+                        <span
+                          className={`font-mono font-semibold tabular-nums ${
+                            item.type === 'credit' ? 'text-emerald-600' : 'text-destructive'
+                          }`}
+                        >
+                          {item.amount}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+
+                <section className="rounded-xl border border-border bg-card overflow-hidden">
+                  <div className="flex items-center justify-between border-b border-border px-4 py-3">
+                    <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      <Route className="h-3.5 w-3.5" /> Trips
+                    </h3>
+                    <span className="text-xs text-muted-foreground">
+                      {tripsLoading
+                        ? 'Loading trips…'
+                        : `${(trips.length || driver.trips).toLocaleString('en-IN')} trips`}
+                    </span>
+                  </div>
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead>Trip</TableHead>
+                        <TableHead>Route</TableHead>
+                        <TableHead className="text-right">Fare</TableHead>
+                        <TableHead className="text-right">Status</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {visibleTrips.map((trip) => (
+                        <TableRow key={trip.id}>
+                          <TableCell className="text-xs">
+                            <div className="font-mono font-medium">{trip.id}</div>
+                            <div className="text-[11px] text-muted-foreground">{trip.date}</div>
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            <div>{trip.route}</div>
+                            <div className="text-[11px] text-muted-foreground">{trip.distance}</div>
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                            {trip.fare}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <StatusBadge status={trip.status} tone={trip.status} />
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                      {!tripsLoading && visibleTrips.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={4} className="text-center text-xs text-muted-foreground">
+                            No trips found for this driver yet.
+                          </TableCell>
+                        </TableRow>
+                      ) : null}
+                    </TableBody>
+                  </Table>
+                </section>
+              </TabsContent>
+
+              <TabsContent value="activity" className="space-y-4">
+                <section className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {[
+                    { label: 'Completion', value: `${driver.completionRate}%` },
+                    { label: 'Acceptance', value: `${driver.acceptanceRate}%` },
+                    { label: 'Cancellation', value: `${driver.cancellationRate}%` },
+                    { label: 'Avg trip', value: driver.avgTripValue },
+                    { label: 'Total earnings', value: driver.totalEarnings },
+                    {
+                      label: 'Rating',
+                      value:
+                        driver.rating > 0
+                          ? `${driver.rating.toFixed(2)} ★${driver.ratingCount ? ` (${driver.ratingCount})` : ''}`
+                          : 'Not rated yet',
+                    },
+                  ].map((m) => (
+                    <div key={m.label} className="rounded-xl border border-border bg-card p-3">
+                      <p className="text-[11px] text-muted-foreground">{m.label}</p>
+                      <p className="mt-1 text-sm font-semibold tabular-nums text-foreground">
+                        {m.value}
+                      </p>
+                    </div>
                   ))}
-                  {!tripsLoading && visibleTrips.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="drawer-table__secondary">No trips found for this driver yet.</td>
-                    </tr>
-                  ) : null}
-                </tbody>
-              </table>
-            </div>
-          </section>
+                </section>
 
-          <section className="drawer-section">
-            <h3 className="drawer-section__title">
-              <Activity size={15} /> Performance
-            </h3>
-            <div className="drawer-metrics">
-              <div className="drawer-metric">
-                <span className="drawer-metric__label">Completion</span>
-                <strong>{driver.completionRate}%</strong>
-              </div>
-              <div className="drawer-metric">
-                <span className="drawer-metric__label">Acceptance</span>
-                <strong>{driver.acceptanceRate}%</strong>
-              </div>
-              <div className="drawer-metric">
-                <span className="drawer-metric__label">Cancellation</span>
-                <strong>{driver.cancellationRate}%</strong>
-              </div>
-              <div className="drawer-metric">
-                <span className="drawer-metric__label">Avg trip</span>
-                <strong>{driver.avgTripValue}</strong>
-              </div>
-              <div className="drawer-metric">
-                <span className="drawer-metric__label">Total earnings</span>
-                <strong>{driver.totalEarnings}</strong>
-              </div>
-              <div className="drawer-metric">
-                <span className="drawer-metric__label">Rating</span>
-                <strong>
-                  {driver.rating > 0
-                    ? `${driver.rating.toFixed(2)} ★${driver.ratingCount ? ` (${driver.ratingCount})` : ''}`
-                    : 'Not rated yet'}
-                </strong>
-              </div>
-            </div>
-          </section>
+                <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+                  <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    <Activity className="h-3.5 w-3.5" /> Recent Activity
+                  </h3>
+                  <ul className="space-y-2.5">
+                    {driver.recentActivity.map((item) => (
+                      <li key={`${item.text}-${item.time}`} className="flex items-start gap-2.5 text-xs">
+                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+                        <div>
+                          <p className="font-medium text-foreground">{item.text}</p>
+                          <p className="text-[11px] text-muted-foreground">{item.time}</p>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              </TabsContent>
+            </Tabs>
+          </div>
+        </SheetContent>
+      </Sheet>
 
-          <section className="drawer-section">
-            <h3 className="drawer-section__title">
-              <Car size={15} /> Vehicle Details
-            </h3>
-            <div className="drawer-grid">
-              <div className="drawer-field">
-                <span className="drawer-field__label">Make / Model</span>
-                <span className="drawer-field__value">
-                  {driver.vehicleDetails.make} {driver.vehicleDetails.model}
-                </span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">Year</span>
-                <span className="drawer-field__value">{driver.vehicleDetails.year}</span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">Color</span>
-                <span className="drawer-field__value">{driver.vehicleDetails.color}</span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">Plate</span>
-                <span className="drawer-field__value drawer-mono">{driver.vehicleDetails.plate}</span>
-              </div>
-              {driver.vehicleDetails.fuelType ? (
-                <div className="drawer-field">
-                  <span className="drawer-field__label">Fuel</span>
-                  <span className="drawer-field__value">{driver.vehicleDetails.fuelType}</span>
-                </div>
-              ) : null}
-              <div className="drawer-field">
-                <span className="drawer-field__label">Insurance</span>
-                <span className="drawer-field__value">{driver.vehicleDetails.insurance}</span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">Fitness</span>
-                <span className="drawer-field__value">{driver.vehicleDetails.fitness}</span>
-              </div>
-            </div>
-          </section>
-
-          <section className="drawer-section">
-            <h3 className="drawer-section__title">
-              <Phone size={15} /> Emergency Contact
-            </h3>
-            <div className="drawer-grid">
-              <div className="drawer-field">
-                <span className="drawer-field__label">Name</span>
-                <span className="drawer-field__value">{driver.emergencyContact.name}</span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">Relation</span>
-                <span className="drawer-field__value">{driver.emergencyContact.relation}</span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">Phone</span>
-                <span className="drawer-field__value">{driver.emergencyContact.phone}</span>
-              </div>
-            </div>
-          </section>
-
-          <section className="drawer-section">
-            <h3 className="drawer-section__title">
-              <Building2 size={15} /> Bank Details
-            </h3>
-            <div className="drawer-grid">
-              <div className="drawer-field">
-                <span className="drawer-field__label">Account name</span>
-                <span className="drawer-field__value">{driver.bankDetails.accountName}</span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">Bank</span>
-                <span className="drawer-field__value">{driver.bankDetails.bank}</span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">Account</span>
-                <span className="drawer-field__value drawer-mono">{driver.bankDetails.accountNumber}</span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">IFSC</span>
-                <span className="drawer-field__value drawer-mono">{driver.bankDetails.ifsc}</span>
-              </div>
-              <div className="drawer-field">
-                <span className="drawer-field__label">UPI</span>
-                <span className="drawer-field__value drawer-mono">{driver.bankDetails.upi}</span>
-              </div>
-            </div>
-          </section>
-
-          <section className="drawer-section">
-            <h3 className="drawer-section__title">
-              <Activity size={15} /> Recent Activity
-            </h3>
-            <ul className="drawer-activity">
-              {driver.recentActivity.map((item) => (
-                <li key={`${item.text}-${item.time}`}>
-                  <span className="drawer-activity__dot" aria-hidden />
-                  <div>
-                    <p>{item.text}</p>
-                    <span>{item.time}</span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </section>
-        </div>
-      </aside>
       <DocumentPreviewModal
         open={Boolean(previewDoc)}
         onClose={() => setPreviewDoc(null)}
         title={previewDoc ? `${previewDoc.type} — ${driver.name}` : 'Document Preview'}
-        subtitle={driver.displayId ?? driver.phone}
+        subtitle={displayId}
         fileUrl={previewDoc?.fileUrl}
         status={previewDoc?.status}
         metadata={[

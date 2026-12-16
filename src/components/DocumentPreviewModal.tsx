@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react'
 import {
-  X,
   ZoomIn,
   ZoomOut,
   RotateCw,
@@ -11,9 +10,15 @@ import {
   XCircle,
   RefreshCw,
 } from 'lucide-react'
-import { Button, StatusPill } from './ui'
-import { api, API_BASE_URL } from '../api/client'
-import './DocumentPreviewModal.css'
+import { api, API_BASE_URL } from '@/api/client'
+import { StatusBadge } from '@/components/shared/StatusBadge'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 export interface DocumentPreviewModalProps {
   open: boolean
@@ -48,6 +53,7 @@ export default function DocumentPreviewModal({
   const [rotation, setRotation] = useState(0)
   const [hasError, setHasError] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
+  const [reloadNonce, setReloadNonce] = useState(0)
 
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
   const [detectedMimeType, setDetectedMimeType] = useState<string>('')
@@ -136,23 +142,7 @@ export default function DocumentPreviewModal({
         objectUrl = null
       }
     }
-  }, [open, fileUrl, validWebUrl, isBackendProxyUrl])
-
-  // Handle escape key
-  useEffect(() => {
-    if (!open) return
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    document.body.style.overflow = 'hidden'
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown)
-      document.body.style.overflow = ''
-    }
-  }, [open, onClose])
-
-  if (!open) return null
+  }, [open, fileUrl, validWebUrl, isBackendProxyUrl, reloadNonce])
 
   const handleZoomIn = () => setZoom((z) => Math.min(z + 25, 300))
   const handleZoomOut = () => setZoom((z) => Math.max(z - 25, 50))
@@ -168,131 +158,126 @@ export default function DocumentPreviewModal({
     (fileUrl ? fileUrl.toLowerCase().endsWith('.pdf') : false)
 
   const mediaSrc = isBackendProxyUrl ? blobUrl : fileUrl || null
+  const hasSidebar = metadata.length > 0 || Boolean(onApprove) || Boolean(onReject)
 
   return (
-    <div className="doc-modal-portal" role="dialog" aria-modal="true" aria-label={title}>
-      <div className="doc-modal-backdrop" onClick={onClose} />
-
-      <div className="doc-modal-window">
+    <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
+      <DialogContent className="max-w-5xl gap-0 overflow-hidden p-0">
         {/* Header */}
-        <header className="doc-modal-header">
-          <div className="doc-modal-header__info">
-            <div className="doc-modal-header__title-row">
-              <h2 className="doc-modal-title">{title}</h2>
-              {status ? (
-                <StatusPill status={status} tone={status.toLowerCase()} />
-              ) : null}
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-5 py-3.5 pr-12">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <DialogTitle className="truncate text-base">{title}</DialogTitle>
+              {status ? <StatusBadge status={status} tone={status.toLowerCase()} /> : null}
             </div>
-            {subtitle ? <p className="doc-modal-subtitle">{subtitle}</p> : null}
+            {subtitle ? (
+              <DialogDescription className="truncate">{subtitle}</DialogDescription>
+            ) : (
+              <DialogDescription className="sr-only">Document preview modal</DialogDescription>
+            )}
           </div>
 
-          {/* Action Toolbar */}
-          <div className="doc-modal-toolbar">
+          <div className="flex flex-wrap items-center gap-1.5">
             {!isPdf && fileUrl && !hasError ? (
-              <div className="doc-modal-controls">
-                <button
-                  type="button"
-                  className="doc-control-btn"
+              <div className="flex items-center gap-1 rounded-lg border border-border bg-muted/60 p-1">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7"
                   title="Zoom Out"
                   aria-label="Zoom Out"
                   onClick={handleZoomOut}
                   disabled={zoom <= 50}
                 >
-                  <ZoomOut size={16} />
-                </button>
-                <span className="doc-zoom-label">{zoom}%</span>
-                <button
-                  type="button"
-                  className="doc-control-btn"
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </Button>
+                <span className="min-w-[44px] text-center text-xs font-medium tabular-nums text-foreground">
+                  {zoom}%
+                </span>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7"
                   title="Zoom In"
                   aria-label="Zoom In"
                   onClick={handleZoomIn}
                   disabled={zoom >= 300}
                 >
-                  <ZoomIn size={16} />
-                </button>
-                <button
-                  type="button"
-                  className="doc-control-btn"
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7"
                   title="Rotate 90° Clockwise"
                   aria-label="Rotate Clockwise"
                   onClick={handleRotate}
                 >
-                  <RotateCw size={16} />
-                </button>
-                <button
-                  type="button"
-                  className="doc-control-btn"
+                  <RotateCw className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7"
                   title="Reset Zoom & Rotation"
                   aria-label="Reset View"
                   onClick={handleResetView}
                 >
-                  <RefreshCw size={15} />
-                </button>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                </Button>
               </div>
             ) : null}
 
             {fileUrl && !hasError ? (
-              <a
-                href={blobUrl || fileUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="doc-control-btn doc-control-btn--link"
-                title="Open in new tab"
-                aria-label="Open original file in new tab"
-              >
-                <ExternalLink size={16} />
-              </a>
+              <Button variant="outline" size="icon" className="h-8 w-8" asChild>
+                <a
+                  href={blobUrl || fileUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Open in new tab"
+                  aria-label="Open original file in new tab"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </Button>
             ) : null}
-
-            <button
-              type="button"
-              className="doc-control-btn doc-control-btn--close"
-              title="Close viewer"
-              aria-label="Close"
-              onClick={onClose}
-            >
-              <X size={18} />
-            </button>
           </div>
         </header>
 
-        {/* Content Body: Media Viewer + Metadata sidebar */}
-        <div className="doc-modal-content">
-          <main className="doc-modal-canvas">
+        {/* Body */}
+        <div className="grid max-h-[80vh] grid-cols-1 lg:grid-cols-[1fr_280px]">
+          <div className="relative flex min-h-[380px] items-center justify-center overflow-auto bg-slate-950/90 p-6">
             {isLocalFileUri ? (
-              <div className="doc-canvas-empty">
-                <div className="doc-empty-icon-box" style={{ background: '#eff6ff', color: '#2563eb' }}>
-                  <ImageIcon size={48} strokeWidth={1.5} />
+              <div className="max-w-md rounded-2xl border border-border bg-card p-6 text-center shadow-sm">
+                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-accent text-primary">
+                  <ImageIcon className="h-6 w-6" strokeWidth={1.5} />
                 </div>
-                <h3>Mobile Device Capture</h3>
-                <p>
-                  This document was captured on the driver&apos;s mobile device. The local Android camera cache path was recorded during onboarding. Cloud synchronization will update this preview automatically once synced from the driver app.
+                <h3 className="text-sm font-semibold text-foreground">Mobile Device Capture</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                  This document was captured on the driver&apos;s mobile device. Cloud synchronization will update this preview automatically once synced from the driver app.
                 </p>
-                <div style={{ marginTop: 14, padding: '10px 14px', background: '#f8fafc', borderRadius: 8, border: '1px solid #e2e8f0', fontSize: 12, color: '#475569', wordBreak: 'break-all', fontFamily: 'monospace' }}>
+                <p className="mt-3 break-all rounded-lg border border-border bg-muted px-3 py-2 font-mono text-[11px] text-muted-foreground">
                   {fileUrl}
-                </div>
+                </p>
               </div>
             ) : isPdf && validWebUrl && !hasError ? (
-              <div className="doc-pdf-container">
-                {mediaSrc ? (
-                  <iframe
-                    src={mediaSrc}
-                    title={title}
-                    className="doc-pdf-frame"
-                  />
-                ) : (
-                  <div className="doc-canvas-loading">
-                    <RefreshCw size={24} className="doc-spin" />
-                    <span>Loading PDF document…</span>
-                  </div>
-                )}
-              </div>
+              mediaSrc ? (
+                <iframe
+                  src={mediaSrc}
+                  title={title}
+                  className="h-[68vh] w-full rounded-lg border border-border bg-white"
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-2 text-xs text-slate-300">
+                  <RefreshCw className="h-5 w-5 animate-spin" />
+                  <span>Loading PDF document…</span>
+                </div>
+              )
             ) : validWebUrl && !hasError ? (
-              <div className="doc-image-viewport">
+              <div className="flex items-center justify-center">
                 {(isLoading || !mediaSrc) && (
-                  <div className="doc-canvas-loading">
-                    <RefreshCw size={24} className="doc-spin" />
+                  <div className="flex flex-col items-center gap-2 text-xs text-slate-300">
+                    <RefreshCw className="h-5 w-5 animate-spin" />
                     <span>Loading high-resolution document…</span>
                   </div>
                 )}
@@ -300,7 +285,7 @@ export default function DocumentPreviewModal({
                   <img
                     src={mediaSrc}
                     alt={title}
-                    className="doc-preview-image"
+                    className="max-h-[68vh] max-w-full rounded-md object-contain shadow-md"
                     style={{
                       transform: `scale(${zoom / 100}) rotate(${rotation}deg)`,
                       transition: 'transform 0.15s ease-out',
@@ -322,84 +307,92 @@ export default function DocumentPreviewModal({
                 ) : null}
               </div>
             ) : (
-              <div className="doc-canvas-empty">
-                <div className="doc-empty-icon-box">
+              <div className="max-w-md rounded-2xl border border-border bg-card p-6 text-center shadow-sm">
+                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-muted text-muted-foreground">
                   {isPdf ? (
-                    <FileText size={48} strokeWidth={1.5} />
+                    <FileText className="h-6 w-6" strokeWidth={1.5} />
                   ) : (
-                    <ImageIcon size={48} strokeWidth={1.5} />
+                    <ImageIcon className="h-6 w-6" strokeWidth={1.5} />
                   )}
                 </div>
-                <h3>{hasError ? 'Document Failed to Load' : 'Preview Pending Upload'}</h3>
-                <p>
+                <h3 className="text-sm font-semibold text-foreground">
+                  {hasError ? 'Document Failed to Load' : 'Preview Pending Upload'}
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
                   {hasError
-                    ? 'The media link could not be loaded or network access timed out. Check connection or verify storage permission.'
-                    : 'The driver or delivery partner has not yet uploaded a high-resolution file for this slot, or Cloudflare storage sync is in progress.'}
+                    ? 'The authenticated document could not be loaded or timed out. Retry or verify storage permissions.'
+                    : 'No file has been uploaded for this slot yet, or storage sync is in progress.'}
                 </p>
-                {validWebUrl ? (
-                  <a
-                    href={fileUrl!}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="doc-empty-retry-link"
-                  >
-                    <ExternalLink size={14} /> Try direct source link
-                  </a>
+                {hasError && validWebUrl ? (
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setReloadNonce((n) => n + 1)}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Retry
+                    </Button>
+                  </div>
                 ) : null}
               </div>
             )}
-          </main>
+          </div>
 
-          {/* Metadata Sidebar */}
-          {metadata.length > 0 || onApprove || onReject ? (
-            <aside className="doc-modal-sidebar">
+          {hasSidebar ? (
+            <aside className="flex flex-col justify-between gap-5 overflow-y-auto border-t border-border bg-card p-5 lg:border-l lg:border-t-0">
               {metadata.length > 0 ? (
-                <div className="doc-modal-meta-section">
-                  <h4 className="doc-modal-meta-title">Document Information</h4>
-                  <div className="doc-modal-meta-grid">
+                <div className="space-y-3">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Document Information
+                  </h4>
+                  <dl className="space-y-2.5">
                     {metadata.map((item, idx) => (
-                      <div key={idx} className="doc-modal-meta-item">
-                        <span className="doc-modal-meta-label">{item.label}</span>
-                        <span className="doc-modal-meta-val">{item.value || '—'}</span>
+                      <div key={idx} className="rounded-lg border border-border bg-muted/40 px-3 py-2">
+                        <dt className="text-[11px] font-medium text-muted-foreground">{item.label}</dt>
+                        <dd className="mt-0.5 break-all text-xs font-medium text-foreground">
+                          {item.value || '—'}
+                        </dd>
                       </div>
                     ))}
-                  </div>
+                  </dl>
                 </div>
               ) : null}
 
               {(onApprove || onReject) && (
-                <div className="doc-modal-actions-section">
-                  <h4 className="doc-modal-meta-title">Verification Review</h4>
-                  <div className="doc-modal-action-buttons">
-                    {onApprove && (
+                <div className="space-y-2.5 border-t border-border pt-4">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Verification Review
+                  </h4>
+                  <div className="flex flex-col gap-2">
+                    {onApprove ? (
                       <Button
-                        variant="primary"
-                        className="doc-approve-btn"
                         onClick={onApprove}
-                        disabled={approving}
+                        disabled={approving || rejecting}
+                        className="w-full"
                       >
-                        <CheckCircle2 size={16} />
+                        <CheckCircle2 className="h-4 w-4" />
                         {approving ? 'Approving…' : 'Approve Document'}
                       </Button>
-                    )}
-                    {onReject && (
+                    ) : null}
+                    {onReject ? (
                       <Button
-                        variant="secondary"
-                        className="doc-reject-btn"
+                        variant="outline"
                         onClick={onReject}
-                        disabled={rejecting}
+                        disabled={approving || rejecting}
+                        className="w-full border-destructive/40 text-destructive hover:bg-[var(--status-danger-bg)] hover:text-destructive"
                       >
-                        <XCircle size={16} />
+                        <XCircle className="h-4 w-4" />
                         {rejecting ? 'Rejecting…' : 'Reject Document'}
                       </Button>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               )}
             </aside>
           ) : null}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

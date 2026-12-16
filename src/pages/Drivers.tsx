@@ -1,42 +1,57 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   Plus,
   Download,
   RefreshCw,
   Star,
-  MoreHorizontal,
   Eye,
-  Filter,
   Users,
-  X,
+  CheckCircle2,
 } from 'lucide-react'
-import DriverDrawer from '../components/DriverDrawer'
-import { PageHeader } from '../components/PageHeader'
+import { toast } from 'sonner'
+import DriverDrawer from '@/components/DriverDrawer'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { DataTable, type DataTableColumn } from '@/components/shared/DataTable'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { RowActionMenu, type RowActionItem } from '@/components/shared/RowActionMenu'
+import { SearchInput } from '@/components/shared/SearchInput'
+import { StatusBadge } from '@/components/shared/StatusBadge'
+import { TableToolbar } from '@/components/shared/TableToolbar'
+import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
-  Button,
-  EmptyState,
-  SearchInput,
-  Skeleton,
-  StatusPill,
-} from '../components/ui'
-import { matchesCustomerVehicleFilter, type CustomerAppVehicleFilter } from '../lib/customerVehicles'
-import { useAsyncData } from '../hooks/useAsyncData'
-import { fetchDriversAdmin } from '../api/services/adminData'
-import { createPortalDriver, updatePortalDriver } from '../api/services/portal'
-import { getApiErrorMessage } from '../api/client'
-import { useToast } from '../components/Toast'
-import { useAdminLanguage } from '../i18n/LanguageContext'
-import { excelText, exportCsv } from '../lib/utils'
-import { invalidateCache } from '../lib/queryCache'
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { matchesCustomerVehicleFilter, type CustomerAppVehicleFilter } from '@/lib/customerVehicles'
+import { useAsyncData } from '@/hooks/useAsyncData'
+import { fetchDriversAdmin } from '@/api/services/adminData'
+import { createPortalDriver, updatePortalDriver } from '@/api/services/portal'
+import { getApiErrorMessage } from '@/api/client'
+import { useAdminLanguage } from '@/i18n/LanguageContext'
+import { excelText, exportCsv, paginate } from '@/lib/utils'
+import { invalidateCache } from '@/lib/queryCache'
 import {
   driverCities,
   driverStatuses,
   vehicleTypes,
   type Driver,
-  type DriverStatus,
-} from '../data/driversData'
-import './Drivers.css'
-import '../components/ConfirmDialog.css'
+} from '@/data/driversData'
+
+const PAGE_SIZE = 15
 
 function formatWallet(amount: number) {
   return `₹${amount.toLocaleString('en-IN')}`
@@ -46,34 +61,26 @@ async function fetchDrivers() {
   return fetchDriversAdmin()
 }
 
-function DriversSkeleton() {
-  return (
-    <div className="cy-page" aria-busy="true">
-      <div className="cy-table-card">
-        {Array.from({ length: 8 }).map((_, i) => (
-          <div key={i} className="cy-skeleton--row">
-            <Skeleton variant="avatar" />
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <Skeleton variant="title" style={{ width: '30%' }} />
-              <Skeleton variant="text" style={{ width: '55%' }} />
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
 export default function Drivers() {
   const { t } = useAdminLanguage()
-  const { toast } = useToast()
   const { data: drivers, loading, error, refetch } = useAsyncData(fetchDrivers, [])
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<(typeof driverStatuses)[number]>('All Status')
   const [cityFilter, setCityFilter] = useState(driverCities[0])
   const [vehicleFilter, setVehicleFilter] = useState<CustomerAppVehicleFilter>(vehicleTypes[0])
+  const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<Driver | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
+
+  const [approvingId, setApprovingId] = useState<string | null>(null)
+  const [kycConfirmDriver, setKycConfirmDriver] = useState<Driver | null>(null)
+  const [exporting, setExporting] = useState(false)
+  const [favoritingId, setFavoritingId] = useState<string | null>(null)
+  const [addOpen, setAddOpen] = useState(false)
+  const [addPhone, setAddPhone] = useState('')
+  const [addPassword, setAddPassword] = useState('')
+  const [addConfirmPassword, setAddConfirmPassword] = useState('')
+  const [adding, setAdding] = useState(false)
 
   const filtered = useMemo(() => {
     if (!drivers) return []
@@ -87,82 +94,58 @@ export default function Drivers() {
         driver.city.toLowerCase().includes(q) ||
         (driver.vehicle ?? '').toLowerCase().includes(q)
 
-      const matchesStatus =
-        statusFilter === 'All Status' || driver.status === statusFilter
-      const matchesCity =
-        cityFilter === 'All Cities' || driver.city === cityFilter
+      const matchesStatus = statusFilter === 'All Status' || driver.status === statusFilter
+      const matchesCity = cityFilter === 'All Cities' || driver.city === cityFilter
       const matchesVehicle = matchesCustomerVehicleFilter(driver.vehicleType, vehicleFilter)
 
       return matchesSearch && matchesStatus && matchesCity && matchesVehicle
     })
   }, [drivers, search, statusFilter, cityFilter, vehicleFilter])
 
+  const paginated = useMemo(() => paginate(filtered, page, PAGE_SIZE), [filtered, page])
+
   const openDriver = (driver: Driver) => {
     setSelected(driver)
     setDrawerOpen(true)
   }
 
-  const [approvingId, setApprovingId] = useState<string | null>(null)
-  const [exporting, setExporting] = useState(false)
-  const [menuOpenId, setMenuOpenId] = useState<string | null>(null)
-  const [favoritingId, setFavoritingId] = useState<string | null>(null)
-  const [addOpen, setAddOpen] = useState(false)
-  const [addPhone, setAddPhone] = useState('')
-  const [addPassword, setAddPassword] = useState('')
-  const [addConfirmPassword, setAddConfirmPassword] = useState('')
-  const [adding, setAdding] = useState(false)
-
-  useEffect(() => {
-    if (!menuOpenId) return
-    const onDocClick = () => setMenuOpenId(null)
-    document.addEventListener('click', onDocClick)
-    return () => document.removeEventListener('click', onDocClick)
-  }, [menuOpenId])
-
   const approveDriverKyc = async (driver: Driver) => {
     setApprovingId(driver.id)
     try {
       await updatePortalDriver(driver.id, { kyc_status: 'approved' })
-      toast({
-        title: 'KYC approved',
+      toast.success('KYC approved', {
         description: `${driver.name} can now receive delivery requests.`,
       })
       refetch()
     } catch (err) {
-      toast({
-        title: 'Could not approve KYC',
+      toast.error('Could not approve KYC', {
         description: err instanceof Error ? err.message : 'Deploy admin portal PATCH endpoint first.',
-        tone: 'error',
       })
     } finally {
       setApprovingId(null)
     }
   }
 
-  const toggleFavorite = async (driver: Driver) => {
+  const toggleFavorite = useCallback(async (driver: Driver) => {
     const next = !driver.isFavorite
     setFavoritingId(driver.id)
-    setMenuOpenId(null)
     try {
       await updatePortalDriver(driver.id, { is_favorite: next })
       invalidateCache('GET:/admin/portal/drivers')
-      toast({
-        title: next ? 'Added as favorite driver' : 'Removed from favorites',
+      toast.success(next ? 'Added as favorite driver' : 'Removed from favorites', {
         description: next
           ? `${driver.name} gets the first 10 seconds when they are near a customer pickup.`
           : `${driver.name} will be offered trips with everyone else.`,
       })
       refetch()
     } catch (err) {
-      toast({
-        title: 'Could not update favorite',
+      toast.error('Could not update favorite', {
         description: err instanceof Error ? err.message : 'Deploy the favorite-driver backend change first.',
-        tone: 'error',
       })
     } finally {
       setFavoritingId(null)
     }
-  }
+  }, [refetch])
 
   const openAddDriver = () => {
     setAddPhone('')
@@ -175,15 +158,15 @@ export default function Drivers() {
     const phone = addPhone.trim()
     const password = addPassword
     if (!phone) {
-      toast({ title: 'Phone required', description: 'Enter the driver phone number.', tone: 'error' })
+      toast.error('Phone required', { description: 'Enter the driver phone number.' })
       return
     }
     if (password.length < 6) {
-      toast({ title: 'Password too short', description: 'Use at least 6 characters.', tone: 'error' })
+      toast.error('Password too short', { description: 'Use at least 6 characters.' })
       return
     }
     if (password !== addConfirmPassword) {
-      toast({ title: 'Passwords do not match', description: 'Enter the same password in both fields.', tone: 'error' })
+      toast.error('Passwords do not match', { description: 'Enter the same password in both fields.' })
       return
     }
     setAdding(true)
@@ -191,16 +174,13 @@ export default function Drivers() {
       const created = await createPortalDriver({ phone, password })
       invalidateCache('GET:/admin/portal/drivers')
       setAddOpen(false)
-      toast({
-        title: 'Driver added',
+      toast.success('Driver added', {
         description: `${created.phone || phone} can now log in on the driver app with this password.`,
       })
       refetch()
     } catch (err) {
-      toast({
-        title: 'Could not add driver',
+      toast.error('Could not add driver', {
         description: getApiErrorMessage(err),
-        tone: 'error',
       })
     } finally {
       setAdding(false)
@@ -250,388 +230,405 @@ export default function Drivers() {
         ],
         rows,
       )
-      toast({
-        title: 'Drivers exported',
+      toast.success('Drivers exported', {
         description: `${latest.length} drivers downloaded from backend, including joining date.`,
       })
     } catch (err) {
-      toast({
-        title: 'Export failed',
+      toast.error('Export failed', {
         description: err instanceof Error ? err.message : 'Could not fetch drivers from backend.',
-        tone: 'error',
       })
     } finally {
       setExporting(false)
     }
   }
 
-  if (loading) return <DriversSkeleton />
+  const columns: DataTableColumn<Driver>[] = useMemo(
+    () => [
+      {
+        key: 'driver',
+        header: 'Driver',
+        render: (driver) => (
+          <div className="flex items-center gap-3">
+            <Avatar className="h-9 w-9">
+              <AvatarFallback
+                style={{ backgroundColor: `${driver.accent}18`, color: driver.accent }}
+              >
+                {driver.initials}
+              </AvatarFallback>
+            </Avatar>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                <span className="truncate">{driver.name}</span>
+                {driver.isFavorite ? (
+                  <Badge variant="warning" className="gap-1 px-1.5 py-0 text-[10px]">
+                    <Star className="h-2.5 w-2.5 fill-amber-500 text-amber-500" />
+                    Favorite
+                  </Badge>
+                ) : null}
+              </div>
+              <p className="text-xs text-muted-foreground">{driver.gender}</p>
+            </div>
+          </div>
+        ),
+      },
+      {
+        key: 'id',
+        header: 'Driver ID',
+        render: (driver) => (
+          <span className="font-mono text-xs text-muted-foreground whitespace-nowrap">
+            {driver.displayId ?? `DRV-${driver.id.replace(/-/g, '').slice(-6).toUpperCase()}`}
+          </span>
+        ),
+      },
+      {
+        key: 'phone',
+        header: 'Phone',
+        render: (driver) => <span className="whitespace-nowrap text-xs">{driver.phone}</span>,
+      },
+      {
+        key: 'vehicle',
+        header: 'Vehicle',
+        render: (driver) => (
+          <div className="min-w-[110px]">
+            <p className="text-xs font-medium text-foreground">{driver.vehicleType}</p>
+            <p className="font-mono text-[11px] text-muted-foreground">{driver.vehicleDetails.plate}</p>
+          </div>
+        ),
+      },
+      {
+        key: 'city',
+        header: 'City',
+        render: (driver) => <span className="text-xs">{driver.city}</span>,
+      },
+      {
+        key: 'rating',
+        header: 'Rating',
+        render: (driver) =>
+          driver.rating > 0 ? (
+            <span className="inline-flex items-center gap-1 text-xs font-medium tabular-nums whitespace-nowrap">
+              <Star className="h-3.5 w-3.5 fill-amber-500 text-amber-500" />
+              {driver.rating.toFixed(2)}
+              {driver.ratingCount ? ` (${driver.ratingCount})` : ''}
+            </span>
+          ) : (
+            <span className="text-xs text-muted-foreground whitespace-nowrap">Not rated yet</span>
+          ),
+      },
+      {
+        key: 'wallet',
+        header: 'Wallet',
+        align: 'right',
+        render: (driver) => (
+          <span className="font-mono text-xs font-medium tabular-nums whitespace-nowrap">
+            {formatWallet(driver.wallet)}
+          </span>
+        ),
+      },
+      {
+        key: 'todayEarnings',
+        header: "Today's Earnings",
+        align: 'right',
+        render: (driver) => (
+          <span className="font-mono text-xs tabular-nums whitespace-nowrap">
+            {formatWallet(driver.todayEarnings)}
+          </span>
+        ),
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        render: (driver) => (
+          <div className="flex flex-wrap items-center gap-1">
+            <StatusBadge status={driver.status} tone={driver.status} />
+            {driver.isBlocked ? <StatusBadge status="Blocked" tone="cancelled" /> : null}
+            {!driver.isBlocked && driver.isTemporarilySuspended ? (
+              <StatusBadge status="Suspended" tone="warning" />
+            ) : null}
+          </div>
+        ),
+      },
+      {
+        key: 'trips',
+        header: 'Trips',
+        align: 'right',
+        render: (driver) => (
+          <span className="font-mono text-xs tabular-nums">
+            {driver.trips.toLocaleString('en-IN')}
+          </span>
+        ),
+      },
+      {
+        key: 'joined',
+        header: 'Joined',
+        render: (driver) => <span className="text-xs text-muted-foreground whitespace-nowrap">{driver.joined}</span>,
+      },
+      {
+        key: 'actions',
+        header: 'Actions',
+        align: 'right',
+        render: (driver) => {
+          const actions: RowActionItem[] = [
+            {
+              label: 'View profile',
+              icon: <Eye className="h-3.5 w-3.5" />,
+              onSelect: () => openDriver(driver),
+            },
+            ...(driver.status === 'Pending KYC'
+              ? [
+                  {
+                    label: approvingId === driver.id ? 'Approving…' : 'Approve KYC',
+                    icon: <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />,
+                    disabled: approvingId === driver.id,
+                    onSelect: () => setKycConfirmDriver(driver),
+                  },
+                ]
+              : []),
+            {
+              label:
+                favoritingId === driver.id
+                  ? 'Saving…'
+                  : driver.isFavorite
+                    ? 'Remove from favorites'
+                    : 'Add as favorite driver',
+              icon: (
+                <Star
+                  className={`h-3.5 w-3.5 ${driver.isFavorite ? 'fill-amber-500 text-amber-500' : 'text-amber-500'}`}
+                />
+              ),
+              disabled: favoritingId === driver.id,
+              onSelect: () => void toggleFavorite(driver),
+            },
+          ]
 
-  if (error || !drivers) {
-    return (
-      <div className="cy-table-card">
-        <EmptyState
-          icon={<Users size={24} strokeWidth={1.75} />}
-          title="Unable to load drivers"
-          description={error ?? 'Could not fetch the driver directory.'}
-          action={
-            <Button variant="primary" onClick={() => window.location.reload()}>
-              Retry
-            </Button>
-          }
-        />
-      </div>
-    )
-  }
+          return <RowActionMenu actions={actions} ariaLabel={`Actions for ${driver.name}`} />
+        },
+      },
+    ],
+    [approvingId, favoritingId, toggleFavorite],
+  )
 
   return (
-    <div className="drivers-page cy-page">
+    <div className="space-y-5">
       <PageHeader
         title={t('pages.drivers.title')}
         subtitle={t('pages.drivers.subtitle')}
         crumbs={[{ label: t('ui.home'), to: '/' }, { label: t('drivers') }]}
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => refetch()} disabled={loading}>
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh
+            </Button>
+            <Button variant="outline" size="sm" onClick={handleExport} disabled={exporting}>
+              <Download className="h-3.5 w-3.5" />
+              {exporting ? 'Exporting…' : 'Export'}
+            </Button>
+            <Button size="sm" onClick={openAddDriver}>
+              <Plus className="h-3.5 w-3.5" />
+              Add Driver
+            </Button>
+          </>
+        }
       />
-      <div className="cy-page__toolbar">
-        <div className="cy-page__toolbar-left">
-          <SearchInput
-            value={search}
-            onChange={setSearch}
-            placeholder={t('pages.drivers.search')}
-            className="drivers-search"
-            aria-label="Search drivers"
-          />
 
-          <div className="cy-page__filters">
-            <span className="cy-page__filters-label">
-              <Filter size={14} strokeWidth={1.75} aria-hidden /> Filters
-            </span>
-            <select
-              className="cy-select"
-              value={statusFilter}
-              onChange={(e) =>
-                setStatusFilter(e.target.value as (typeof driverStatuses)[number])
-              }
-              aria-label="Filter by status"
-            >
+      <TableToolbar>
+        <SearchInput
+          value={search}
+          onChange={(v) => {
+            setSearch(v)
+            setPage(1)
+          }}
+          placeholder={t('pages.drivers.search')}
+          ariaLabel="Search drivers"
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            value={statusFilter}
+            onValueChange={(v) => {
+              setStatusFilter(v as (typeof driverStatuses)[number])
+              setPage(1)
+            }}
+          >
+            <SelectTrigger className="w-[150px]" aria-label="Filter by status">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
               {driverStatuses.map((status) => (
-                <option key={status} value={status}>{status}</option>
+                <SelectItem key={status} value={status}>
+                  {status}
+                </SelectItem>
               ))}
-            </select>
-            <select
-              className="cy-select"
-              value={cityFilter}
-              onChange={(e) => setCityFilter(e.target.value)}
-              aria-label="Filter by city"
-            >
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={cityFilter}
+            onValueChange={(v) => {
+              setCityFilter(v)
+              setPage(1)
+            }}
+          >
+            <SelectTrigger className="w-[140px]" aria-label="Filter by city">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
               {driverCities.map((city) => (
-                <option key={city} value={city}>{city}</option>
+                <SelectItem key={city} value={city}>
+                  {city}
+                </SelectItem>
               ))}
-            </select>
-            <select
-              className="cy-select"
-              value={vehicleFilter}
-              onChange={(e) => setVehicleFilter(e.target.value as CustomerAppVehicleFilter)}
-              aria-label="Filter by vehicle"
-            >
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={vehicleFilter}
+            onValueChange={(v) => {
+              setVehicleFilter(v as CustomerAppVehicleFilter)
+              setPage(1)
+            }}
+          >
+            <SelectTrigger className="w-[160px]" aria-label="Filter by vehicle">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
               {vehicleTypes.map((type) => (
-                <option key={type} value={type}>{type}</option>
+                <SelectItem key={type} value={type}>
+                  {type}
+                </SelectItem>
               ))}
-            </select>
-          </div>
+            </SelectContent>
+          </Select>
         </div>
+      </TableToolbar>
 
-        <div className="cy-page__toolbar-right">
-          <Button variant="secondary" onClick={() => refetch()} disabled={loading}>
-            <RefreshCw size={16} strokeWidth={1.75} />
-            Refresh
+      <DataTable
+        data={paginated.items}
+        columns={columns}
+        getRowKey={(d) => d.id}
+        loading={loading}
+        error={error}
+        onRetry={refetch}
+        onRowClick={openDriver}
+        emptyTitle="No drivers found"
+        emptyDescription="Try adjusting search or filters to find drivers in your fleet."
+        emptyAction={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setSearch('')
+              setStatusFilter('All Status')
+              setCityFilter('All Cities')
+              setVehicleFilter('All Vehicles')
+              setPage(1)
+            }}
+          >
+            <Users className="h-3.5 w-3.5" />
+            Clear filters
           </Button>
-          <Button variant="secondary" onClick={handleExport} disabled={exporting}>
-            <Download size={16} strokeWidth={1.75} />
-            {exporting ? 'Exporting…' : 'Export'}
-          </Button>
-          <Button variant="primary" onClick={openAddDriver}>
-            <Plus size={16} strokeWidth={1.75} />
-            Add Driver
-          </Button>
-        </div>
-      </div>
-
-      <div className="cy-page__meta">
-        <span>
-          Showing <strong>{filtered.length}</strong> of {drivers.length} drivers
-        </span>
-      </div>
-
-      <div className="cy-table-card">
-        {filtered.length === 0 ? (
-          <EmptyState
-            icon={<Users size={24} strokeWidth={1.75} />}
-            title="No drivers found"
-            description="Try adjusting search or filters to find drivers in your fleet."
-            action={
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setSearch('')
-                  setStatusFilter('All Status')
-                  setCityFilter('All Cities')
-                  setVehicleFilter('All Vehicles')
-                }}
-              >
-                Clear filters
-              </Button>
-            }
-          />
-        ) : (
-          <div className="cy-table-wrap">
-            <table className="cy-table drivers-table">
-              <thead>
-                <tr>
-                  <th>Driver</th>
-                  <th>Driver ID</th>
-                  <th>Phone</th>
-                  <th>Vehicle</th>
-                  <th>City</th>
-                  <th>Rating</th>
-                  <th>Wallet</th>
-                  <th>Today's Earnings</th>
-                  <th>Status</th>
-                  <th>Trips</th>
-                  <th>Accept %</th>
-                  <th>Cancel %</th>
-                  <th>Joined</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((driver) => (
-                  <tr
-                    key={driver.id}
-                    className="cy-table__row"
-                    onClick={() => openDriver(driver)}
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault()
-                        openDriver(driver)
-                      }
-                    }}
-                  >
-                    <td>
-                      <div className="driver-cell">
-                        <div
-                          className="driver-cell__photo"
-                          style={{
-                            background: `${driver.accent}18`,
-                            color: driver.accent,
-                          }}
-                          aria-hidden
-                        >
-                          {driver.initials}
-                        </div>
-                        <div>
-                          <div className="cy-table__primary driver-cell__name">
-                            {driver.name}
-                            {driver.isFavorite ? (
-                              <span className="driver-favorite-badge" title="Favorite driver">
-                                <Star size={11} strokeWidth={1.75} fill="#f59e0b" color="#f59e0b" />
-                                Favorite
-                              </span>
-                            ) : null}
-                          </div>
-                          <div className="cy-table__secondary">{driver.gender}</div>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="cy-table__mono">{driver.displayId ?? `DRV-${driver.id.replace(/-/g, '').slice(-6).toUpperCase()}`}</td>
-                    <td>{driver.phone}</td>
-                    <td>
-                      <div className="cy-table__primary">{driver.vehicleType}</div>
-                      <div className="cy-table__secondary">{driver.vehicleDetails.plate}</div>
-                    </td>
-                    <td>{driver.city}</td>
-                    <td>
-                      {driver.rating > 0 ? (
-                        <span className="driver-rating">
-                          <Star size={12} strokeWidth={1.75} fill="#f59e0b" color="#f59e0b" />
-                          {driver.rating.toFixed(2)}
-                          {driver.ratingCount ? ` (${driver.ratingCount})` : ''}
-                        </span>
-                      ) : (
-                        <span className="cy-table__secondary">Not rated yet</span>
-                      )}
-                    </td>
-                    <td className="cy-table__mono drivers-wallet">
-                      {formatWallet(driver.wallet)}
-                    </td>
-                    <td className="cy-table__mono">
-                      {formatWallet(driver.todayEarnings)}
-                    </td>
-                    <td>
-                      <StatusPill status={driver.status} tone={driver.status as DriverStatus} />
-                      {driver.isBlocked ? <StatusPill status="Blocked" tone="cancelled" /> : null}
-                    </td>
-                    <td className="cy-table__mono">{driver.trips.toLocaleString('en-IN')}</td>
-                    <td className="cy-table__mono">{driver.acceptanceRate}%</td>
-                    <td className="cy-table__mono">{driver.cancellationRate}%</td>
-                    <td>{driver.joined}</td>
-                    <td>
-                      <div className="cy-actions" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          className="cy-action-btn"
-                          title="View profile"
-                          aria-label={`View ${driver.name}`}
-                          onClick={() => openDriver(driver)}
-                        >
-                          <Eye size={15} strokeWidth={1.75} />
-                        </button>
-                        {driver.status === 'Pending KYC' ? (
-                          <button
-                            type="button"
-                            className="cy-btn cy-btn--primary cy-btn--sm"
-                            style={{ marginLeft: 8 }}
-                            onClick={() => approveDriverKyc(driver)}
-                          >
-                            Approve KYC
-                          </button>
-                        ) : null}
-                        <div className="drivers-more">
-                          <button
-                            type="button"
-                            className="cy-action-btn"
-                            title="More actions"
-                            aria-label={`More actions for ${driver.name}`}
-                            aria-expanded={menuOpenId === driver.id}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setMenuOpenId((current) => (current === driver.id ? null : driver.id))
-                            }}
-                          >
-                            <MoreHorizontal size={15} strokeWidth={1.75} />
-                          </button>
-                          {menuOpenId === driver.id ? (
-                            <div className="drivers-more__menu" role="menu">
-                              <button
-                                type="button"
-                                role="menuitem"
-                                disabled={favoritingId === driver.id}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  toggleFavorite(driver)
-                                }}
-                              >
-                                <Star
-                                  size={14}
-                                  strokeWidth={1.75}
-                                  fill={driver.isFavorite ? '#f59e0b' : 'none'}
-                                  color="#f59e0b"
-                                />
-                                {favoritingId === driver.id
-                                  ? 'Saving…'
-                                  : driver.isFavorite
-                                    ? 'Remove from favorites'
-                                    : 'Add as favorite driver'}
-                              </button>
-                            </div>
-                          ) : null}
-                        </div>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+        }
+        pagination={{
+          page: paginated.page,
+          totalPages: paginated.totalPages,
+          total: paginated.total,
+          pageSize: PAGE_SIZE,
+          onPageChange: setPage,
+        }}
+      />
 
       <DriverDrawer
         driver={selected}
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
-        onApproveKyc={approveDriverKyc}
+        onApproveKyc={(d) => setKycConfirmDriver(d)}
         approvingKyc={selected ? approvingId === selected.id : false}
       />
 
-      {addOpen ? (
-        <div className="cy-modal-overlay" onClick={() => !adding && setAddOpen(false)}>
+      <ConfirmDialog
+        open={Boolean(kycConfirmDriver)}
+        title="Approve Driver KYC"
+        description={
+          kycConfirmDriver
+            ? `Approve KYC for ${kycConfirmDriver.name}? They will immediately be eligible to receive delivery requests.`
+            : ''
+        }
+        confirmLabel="Approve KYC"
+        loading={kycConfirmDriver ? approvingId === kycConfirmDriver.id : false}
+        onConfirm={async () => {
+          if (kycConfirmDriver) await approveDriverKyc(kycConfirmDriver)
+        }}
+        onClose={() => setKycConfirmDriver(null)}
+      />
+
+      <Dialog open={addOpen} onOpenChange={(next) => (!next && !adding ? setAddOpen(false) : undefined)}>
+        <DialogContent className="max-w-md">
           <form
-            className="cy-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="add-driver-title"
-            onClick={(e) => e.stopPropagation()}
+            className="space-y-4"
             onSubmit={(e) => {
               e.preventDefault()
-              handleAddDriver()
+              void handleAddDriver()
             }}
           >
-            <div className="cy-modal__header">
-              <h2 id="add-driver-title">Add driver</h2>
-              <button
-                type="button"
-                className="cy-modal__close"
-                onClick={() => setAddOpen(false)}
-                disabled={adding}
-                aria-label="Close"
-              >
-                <X size={16} strokeWidth={1.75} />
-              </button>
+            <DialogHeader>
+              <DialogTitle>Add driver</DialogTitle>
+              <DialogDescription>
+                Create a driver account. They can log in on the driver app with this phone number and password.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-3">
+              <label className="block space-y-1.5 text-xs font-medium text-foreground">
+                <span>Phone number</span>
+                <Input
+                  type="tel"
+                  value={addPhone}
+                  onChange={(e) => setAddPhone(e.target.value)}
+                  placeholder="9175504990"
+                  autoComplete="tel"
+                  autoFocus
+                  required
+                  disabled={adding}
+                />
+              </label>
+              <label className="block space-y-1.5 text-xs font-medium text-foreground">
+                <span>Password</span>
+                <Input
+                  type="password"
+                  value={addPassword}
+                  onChange={(e) => setAddPassword(e.target.value)}
+                  placeholder="At least 6 characters"
+                  autoComplete="new-password"
+                  required
+                  minLength={6}
+                  disabled={adding}
+                />
+              </label>
+              <label className="block space-y-1.5 text-xs font-medium text-foreground">
+                <span>Confirm password</span>
+                <Input
+                  type="password"
+                  value={addConfirmPassword}
+                  onChange={(e) => setAddConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                  autoComplete="new-password"
+                  required
+                  minLength={6}
+                  disabled={adding}
+                />
+              </label>
             </div>
-            <p className="cy-modal__desc">
-              Create a driver account. They can log in on the driver app with this phone number and password.
-            </p>
-            <label className="cy-modal__field">
-              <span>Phone number</span>
-              <input
-                type="tel"
-                value={addPhone}
-                onChange={(e) => setAddPhone(e.target.value)}
-                placeholder="9175504990"
-                autoComplete="tel"
-                autoFocus
-                required
-                disabled={adding}
-              />
-            </label>
-            <label className="cy-modal__field">
-              <span>Password</span>
-              <input
-                type="password"
-                value={addPassword}
-                onChange={(e) => setAddPassword(e.target.value)}
-                placeholder="At least 6 characters"
-                autoComplete="new-password"
-                required
-                minLength={6}
-                disabled={adding}
-              />
-            </label>
-            <label className="cy-modal__field">
-              <span>Confirm password</span>
-              <input
-                type="password"
-                value={addConfirmPassword}
-                onChange={(e) => setAddConfirmPassword(e.target.value)}
-                placeholder="Re-enter password"
-                autoComplete="new-password"
-                required
-                minLength={6}
-                disabled={adding}
-              />
-            </label>
-            <div className="cy-modal__actions">
-              <Button type="button" variant="secondary" onClick={() => setAddOpen(false)} disabled={adding}>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setAddOpen(false)} disabled={adding}>
                 Cancel
               </Button>
-              <Button type="submit" variant="primary" disabled={adding}>
+              <Button type="submit" disabled={adding}>
                 {adding ? 'Adding…' : 'Add driver'}
               </Button>
-            </div>
+            </DialogFooter>
           </form>
-        </div>
-      ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

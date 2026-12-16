@@ -1,4 +1,4 @@
-export type CustomerStatus = 'Active' | 'Inactive' | 'Blocked'
+export type CustomerStatus = 'Active' | 'Inactive' | 'Suspended' | 'Blocked'
 
 export interface CustomerAddress {
   id: string
@@ -84,6 +84,8 @@ export interface Customer {
   rating: number
   status: CustomerStatus
   blockReason?: string
+  isTemporarilySuspended?: boolean
+  activeSuspensionExpiresAt?: string | null
   joined: string
   initials: string
   accent: string
@@ -98,7 +100,7 @@ export interface Customer {
   abuseInfo?: CustomerAbuseInfo
 }
 
-export const customerStatuses = ['All Status', 'Active', 'Inactive', 'Blocked'] as const
+export const customerStatuses = ['All Status', 'Active', 'Inactive', 'Suspended', 'Blocked'] as const
 
 export const customerCities = [
   'All Cities',

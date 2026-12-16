@@ -1,22 +1,41 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { fetchAdminNotifications } from '../api/services/gstInvoices'
 import {
   Bell,
-  MessageSquare,
-  Search,
-  Moon,
-  Sun,
-  Settings,
+  ChevronDown,
   LogOut,
+  MessageSquare,
+  Moon,
+  Search,
+  Settings,
+  Sun,
 } from 'lucide-react'
-import Sidebar, { MobileMenuButton, useSidebarState } from '../components/Sidebar'
-import { useAuth } from '../context/AuthContext'
-import './DashboardLayout.css'
+import {
+  fetchAdminNotifications,
+  markAdminNotificationRead,
+  type AdminNotificationItem,
+} from '@/api/services/gstInvoices'
+import Sidebar, { MobileMenuButton } from '@/components/Sidebar'
+import { useSidebarState } from '@/components/useSidebarState'
+import { useAuth } from '@/context/AuthContext'
+import { startAdminSessionSocket } from '@/realtime/adminSessionSocket'
+import { getRoleLabel } from '@/utils/adminRoles'
+import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 
 const pageTitles: Record<string, string> = {
   '/': 'Dashboard',
   '/drivers': 'Drivers',
+  '/driver-ratings': 'Driver Ratings',
   '/customers': 'Customers',
   '/abuse': 'Abuse',
   '/action-history': 'Action history',
@@ -25,9 +44,12 @@ const pageTitles: Record<string, string> = {
   '/live-tracking': 'Live Tracking',
   '/zonal-maps': 'Zonal Maps & Polygons',
   '/payments': 'Payments',
+  '/refunds': 'Refunds',
+  '/reconciliation': 'Financial reconciliation',
   '/wallet': 'Wallet',
   '/documents': 'Documents',
   '/vehicles': 'Vehicle Types',
+  '/fleet-owners': 'Fleet Owners',
   '/pricing': 'Pricing',
   '/driver-offers': 'Driver Offers',
   '/incentives': 'Incentives',
@@ -60,7 +82,11 @@ export default function DashboardLayout() {
   } = useSidebarState()
   const location = useLocation()
   const navigate = useNavigate()
-  const { user, logout, isAdmin } = useAuth()
+  const { user, logout, hasPermission, isAdmin } = useAuth()
+  const canViewSettings = hasPermission('settings.view')
+  const canViewNotifications = hasPermission('notifications.view')
+  const canViewSupport = hasPermission('support.view')
+  const roleDisplay = getRoleLabel(user?.role)
   const title = pageTitles[location.pathname] ?? 'Carryoo Admin'
   const [searchQuery, setSearchQuery] = useState('')
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -70,13 +96,26 @@ export default function DashboardLayout() {
   const currentDate = useMemo(() => formatCurrentDate(), [])
 
   const [unreadNotifications, setUnreadNotifications] = useState(0)
+  const [personalAlerts, setPersonalAlerts] = useState<AdminNotificationItem[]>([])
 
   useEffect(() => {
+    if (!isAdmin) return
+    return startAdminSessionSocket()
+  }, [isAdmin, user?.id])
+  useEffect(() => {
+    if (!isAdmin) {
+      setUnreadNotifications(0)
+      setPersonalAlerts([])
+      return
+    }
     let cancelled = false
     const loadUnread = () => {
-      void fetchAdminNotifications({ unread_only: true, page_size: 1 })
+      void fetchAdminNotifications({ page_size: 5 })
         .then((res) => {
-          if (!cancelled) setUnreadNotifications(res.unread_count ?? 0)
+          if (!cancelled) {
+            setUnreadNotifications(res.unread_count ?? 0)
+            setPersonalAlerts(res.results ?? [])
+          }
         })
         .catch(() => {})
     }
@@ -86,7 +125,7 @@ export default function DashboardLayout() {
       cancelled = true
       window.removeEventListener('carryoo:notifications-updated', loadUnread)
     }
-  }, [location.pathname])
+  }, [isAdmin, location.pathname])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -105,10 +144,10 @@ export default function DashboardLayout() {
     else navigate('/orders')
   }
 
+  const avatarInitials = (user?.phone ?? 'A').replace(/\D/g, '').slice(-2) || 'A'
+
   return (
-    <div
-      className={`dashboard-layout ${collapsed ? 'dashboard-layout--collapsed' : ''}`}
-    >
+    <div className="min-h-screen bg-background text-foreground">
       <Sidebar
         collapsed={collapsed}
         onToggle={toggleCollapsed}
@@ -116,97 +155,213 @@ export default function DashboardLayout() {
         onMobileClose={closeMobile}
       />
 
-      <div className="dashboard-main">
-        <header className="dashboard-topbar">
-          <div className="dashboard-topbar__left">
+      <div
+        className={cn(
+          'flex min-h-screen flex-col transition-[padding-left] duration-200 ease-out',
+          collapsed ? 'lg:pl-[72px]' : 'lg:pl-[260px]',
+        )}
+      >
+        <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-border bg-card/95 px-4 backdrop-blur-xs sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
             <MobileMenuButton onClick={openMobile} />
-            <div className="dashboard-topbar__title-block">
-              <h1 className="dashboard-topbar__title">{title}</h1>
-              <span className="dashboard-topbar__date">{currentDate}</span>
+            <div className="min-w-0">
+              <h2 className="truncate text-base font-semibold tracking-tight text-foreground sm:text-lg">
+                {title}
+              </h2>
+              <p className="hidden text-xs text-muted-foreground sm:block">{currentDate}</p>
             </div>
           </div>
 
-          <form className="dashboard-topbar__center" onSubmit={handleGlobalSearch}>
-            <label className="dashboard-search">
-              <Search size={16} className="dashboard-search__icon" strokeWidth={1.75} aria-hidden />
-              <input
+          <form
+            className="hidden max-w-md flex-1 md:block"
+            onSubmit={handleGlobalSearch}
+          >
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                strokeWidth={1.75}
+                aria-hidden
+              />
+              <Input
                 type="search"
                 placeholder="Search drivers, customers, orders, vehicles…"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 aria-label="Global search"
+                className="h-9 bg-background pl-9 pr-3"
               />
-            </label>
+            </div>
           </form>
 
-          <div className="dashboard-topbar__right">
-            <button
-              type="button"
-              className="dashboard-icon-btn"
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <Button
+              variant="ghost"
+              size="icon"
               aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              title="Theme"
+              title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              className="h-9 w-9 text-muted-foreground hover:text-foreground"
             >
               {theme === 'dark' ? (
-                <Sun size={18} strokeWidth={1.75} />
+                <Sun className="h-[18px] w-[18px]" strokeWidth={1.75} />
               ) : (
-                <Moon size={18} strokeWidth={1.75} />
+                <Moon className="h-[18px] w-[18px]" strokeWidth={1.75} />
               )}
-            </button>
+            </Button>
 
-            <Link
-              to="/settings"
-              className="dashboard-icon-btn"
-              aria-label="Settings"
-              title="Settings"
-            >
-              <Settings size={18} strokeWidth={1.75} />
-            </Link>
+            {canViewSettings ? (
+              <Button
+                variant="ghost"
+                size="icon"
+                asChild
+                className="hidden h-9 w-9 text-muted-foreground hover:text-foreground sm:inline-flex"
+              >
+                <Link to="/settings" aria-label="Settings" title="Settings">
+                  <Settings className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                </Link>
+              </Button>
+            ) : null}
 
-            <Link
-              to="/notifications"
-              className="dashboard-icon-btn"
-              aria-label="Notifications"
-              title="Notifications"
-            >
-              <Bell size={18} strokeWidth={1.75} />
-              {unreadNotifications > 0 ? (
-                <span className="dashboard-icon-btn__badge">{unreadNotifications}</span>
-              ) : null}
-            </Link>
+            {isAdmin ? (
+              canViewNotifications ? (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  asChild
+                  className="relative h-9 w-9 text-muted-foreground hover:text-foreground"
+                >
+                  <Link to="/notifications" aria-label="Notifications" title="Notifications">
+                    <Bell className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                    {unreadNotifications > 0 ? (
+                      <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
+                        {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                      </span>
+                    ) : null}
+                  </Link>
+                </Button>
+              ) : (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="relative h-9 w-9 text-muted-foreground hover:text-foreground"
+                      aria-label="Personal notifications"
+                      title="Personal notifications"
+                    >
+                      <Bell className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                      {unreadNotifications > 0 ? (
+                        <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
+                          {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                        </span>
+                      ) : null}
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-72">
+                    <DropdownMenuLabel>Personal notifications</DropdownMenuLabel>
+                    {personalAlerts.length === 0 ? (
+                      <DropdownMenuItem disabled>No personal alerts</DropdownMenuItem>
+                    ) : (
+                      personalAlerts.map((alert) => (
+                        <DropdownMenuItem
+                          key={alert.id}
+                          onSelect={() => {
+                            void markAdminNotificationRead(alert.id).then(() => {
+                              window.dispatchEvent(new Event('carryoo:notifications-updated'))
+                            })
+                          }}
+                        >
+                          <span className="flex min-w-0 flex-col">
+                            <span className="truncate text-foreground">{alert.title}</span>
+                            <span className="truncate text-[11px] text-muted-foreground">{alert.message}</span>
+                          </span>
+                        </DropdownMenuItem>
+                      ))
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )
+            ) : null}
 
-            <Link
-              to="/support"
-              className="dashboard-icon-btn"
-              aria-label="Messages"
-              title="Messages"
-            >
-              <MessageSquare size={18} strokeWidth={1.75} />
-              <span className="dashboard-icon-btn__badge">3</span>
-            </Link>
+            {canViewSupport ? (
+              <Button
+                variant="ghost"
+                size="icon"
+                asChild
+                className="hidden h-9 w-9 text-muted-foreground hover:text-foreground sm:inline-flex"
+              >
+                <Link to="/support" aria-label="Support" title="Support">
+                  <MessageSquare className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                </Link>
+              </Button>
+            ) : null}
 
-            <button
-              type="button"
-              className="dashboard-profile-btn"
-              onClick={() => {
-                logout()
-                navigate('/login')
-              }}
-              title="Sign out"
-            >
-              <span className="dashboard-profile-btn__avatar" aria-hidden>
-                {(user?.phone ?? 'A').replace(/\D/g, '').slice(-2) || 'A'}
-              </span>
-              <span className="dashboard-profile-btn__meta">
-                <span className="dashboard-profile-btn__name">{user?.phone ?? 'Admin'}</span>
-                <span className="dashboard-profile-btn__role">{isAdmin ? 'Admin' : user?.role ?? 'User'}</span>
-              </span>
-              <LogOut size={14} className="dashboard-profile-btn__chevron" strokeWidth={1.75} aria-hidden />
-            </button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className="flex items-center gap-2 rounded-xl border border-border bg-card px-2 py-1.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                >
+                  <span
+                    className="flex h-7 w-7 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground"
+                    aria-hidden
+                  >
+                    {avatarInitials}
+                  </span>
+                  <span className="hidden flex-col sm:flex">
+                    <span className="text-xs font-semibold leading-tight text-foreground">
+                      {user?.name || user?.phone || 'Admin'}
+                    </span>
+                    <span className="text-[11px] leading-tight text-muted-foreground">
+                      {roleDisplay}
+                    </span>
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuLabel>
+                  <div className="flex flex-col">
+                    <span className="text-foreground">{user?.name || user?.phone || 'Admin'}</span>
+                    <span className="text-[11px] font-normal text-muted-foreground">
+                      {roleDisplay}
+                    </span>
+                  </div>
+                </DropdownMenuLabel>
+                {canViewSettings || canViewNotifications ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    {canViewSettings ? (
+                      <DropdownMenuItem onSelect={() => navigate('/settings')}>
+                        <Settings className="h-4 w-4 text-muted-foreground" />
+                        Settings
+                      </DropdownMenuItem>
+                    ) : null}
+                    {canViewNotifications ? (
+                      <DropdownMenuItem onSelect={() => navigate('/notifications')}>
+                        <Bell className="h-4 w-4 text-muted-foreground" />
+                        Notifications
+                      </DropdownMenuItem>
+                    ) : null}
+                  </>
+                ) : null}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => {
+                    logout()
+                    navigate('/login')
+                  }}
+                  className="text-destructive focus:bg-[var(--status-danger-bg)] focus:text-destructive"
+                >
+                  <LogOut className="h-4 w-4" />
+                  Sign out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </header>
 
-        <main className="dashboard-content">
+        <main className="flex-1 p-4 sm:p-6 lg:p-7">
           <Outlet />
         </main>
       </div>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { getApiErrorMessage } from '../api/client'
+import { getApiErrorMessage, getSessionEpoch } from '../api/client'
 import { cacheGet, cacheSet } from '../lib/queryCache'
 
 export function useAsyncData<T>(
@@ -34,6 +34,7 @@ export function useAsyncData<T>(
 
   useEffect(() => {
     let cancelled = false
+    const epoch = getSessionEpoch()
     const existing = cacheGet<T>(cacheKey)
     if (existing != null) {
       setDataState(existing)
@@ -48,13 +49,13 @@ export function useAsyncData<T>(
         const result = await fetcher()
         const delay = existing == null ? (options?.minDelay ?? 0) : 0
         if (delay > 0) await new Promise((r) => setTimeout(r, delay))
-        cacheSet(cacheKey, result)
-        if (!cancelled) {
+        if (!cancelled && getSessionEpoch() === epoch) {
+          cacheSet(cacheKey, result)
           setDataState(result)
           setLoading(false)
         }
       } catch (err) {
-        if (!cancelled && existing == null) {
+        if (!cancelled && getSessionEpoch() === epoch && existing == null) {
           setError(getApiErrorMessage(err))
           setLoading(false)
         }

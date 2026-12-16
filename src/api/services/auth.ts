@@ -27,3 +27,27 @@ export async function fetchMe() {
   const { data } = await api.get('/auth/me')
   return data
 }
+
+const GENERIC_RECOVERY_MESSAGE =
+  'If an eligible account exists, password reset instructions will be sent to the registered email address.'
+
+export async function requestAdminPasswordRecovery(email: string): Promise<string> {
+  const { data } = await api.post<{ message?: string; data?: { detail?: string } }>(
+    '/auth/admin/forgot-password',
+    { email: email.trim() },
+  )
+  return data.message || data.data?.detail || GENERIC_RECOVERY_MESSAGE
+}
+
+export async function resetAdminPassword(token: string, password: string): Promise<string> {
+  const { data } = await api.post<{ message?: string; data?: { detail?: string } }>(
+    '/auth/admin/reset-password',
+    { token, password },
+  )
+  return data.message || data.data?.detail || 'Password updated. Please sign in on the Admin Portal.'
+}
+
+export async function logoutForAdmin(refresh: string | null): Promise<void> {
+  if (!refresh) return
+  await api.post('/auth/logout', { refresh })
+}

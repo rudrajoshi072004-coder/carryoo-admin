@@ -1,7 +1,19 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { X } from 'lucide-react'
-import { Button } from './ui'
-import './ConfirmDialog.css'
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+} from '@/components/ui/sheet'
 
 interface ConfirmDialogProps {
   open: boolean
@@ -11,9 +23,12 @@ interface ConfirmDialogProps {
   cancelLabel?: string
   tone?: 'danger' | 'primary'
   withReason?: boolean
+  reasonRequired?: boolean
+  minReasonLength?: number
   reasonLabel?: string
   reasonPlaceholder?: string
-  onConfirm: (reason?: string) => void
+  loading?: boolean
+  onConfirm: (reason?: string) => void | Promise<void>
   onClose: () => void
 }
 
@@ -25,48 +40,49 @@ export function ConfirmDialog({
   cancelLabel = 'Cancel',
   tone = 'primary',
   withReason = false,
+  reasonRequired = true,
+  minReasonLength = 1,
   reasonLabel = 'Reason',
   reasonPlaceholder = 'Enter a reason…',
+  loading = false,
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
   const [reason, setReason] = useState('')
+  const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+    if (!open) {
+      setReason('')
+      setSubmitting(false)
     }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [open, onClose])
-
-  useEffect(() => {
-    if (!open) setReason('')
   }, [open])
 
-  if (!open) return null
+  const isBusy = loading || submitting
+  const trimmedReasonLen = reason.trim().length
+  const canConfirm = (!withReason || !reasonRequired || trimmedReasonLen >= minReasonLength) && !isBusy
 
-  const canConfirm = !withReason || reason.trim().length > 0
+  const handleConfirm = async () => {
+    if (!canConfirm) return
+    setSubmitting(true)
+    try {
+      await onConfirm(withReason ? reason.trim() : undefined)
+      onClose()
+    } finally {
+      setSubmitting(false)
+    }
+  }
 
   return (
-    <div className="cy-modal-overlay" onClick={onClose}>
-      <div
-        className="cy-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="cy-modal-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="cy-modal__header">
-          <h2 id="cy-modal-title">{title}</h2>
-          <button type="button" className="cy-modal__close" onClick={onClose} aria-label="Close">
-            <X size={16} strokeWidth={1.75} />
-          </button>
-        </div>
-        <p className="cy-modal__desc">{description}</p>
+    <AlertDialog open={open} onOpenChange={(next) => (!next && !isBusy ? onClose() : undefined)}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{title}</AlertDialogTitle>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
+        </AlertDialogHeader>
+
         {withReason ? (
-          <label className="cy-modal__field">
+          <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
             <span>{reasonLabel}</span>
             <textarea
               value={reason}
@@ -74,27 +90,31 @@ export function ConfirmDialog({
               placeholder={reasonPlaceholder}
               rows={3}
               aria-required
+              disabled={isBusy}
+              className="w-full rounded-lg border border-input bg-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
             />
+            {reasonRequired && trimmedReasonLen > 0 && trimmedReasonLen < minReasonLength ? (
+              <span className="text-[11px] text-destructive">
+                Enter at least {minReasonLength} characters.
+              </span>
+            ) : null}
           </label>
         ) : null}
-        <div className="cy-modal__actions">
-          <Button variant="secondary" onClick={onClose}>
+
+        <AlertDialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={isBusy}>
             {cancelLabel}
           </Button>
           <Button
-            variant="primary"
-            className={tone === 'danger' ? 'cy-btn--danger' : ''}
+            variant={tone === 'danger' ? 'destructive' : 'default'}
             disabled={!canConfirm}
-            onClick={() => {
-              onConfirm(withReason ? reason.trim() : undefined)
-              onClose()
-            }}
+            onClick={() => void handleConfirm()}
           >
-            {confirmLabel}
+            {isBusy ? 'Processing…' : confirmLabel}
           </Button>
-        </div>
-      </div>
-    </div>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }
 
@@ -102,50 +122,28 @@ export function SidePanel({
   open,
   title,
   onClose,
-  children,
   width = 480,
+  children,
 }: {
   open: boolean
   title: string
   onClose: () => void
-  children: ReactNode
   width?: number
+  children: ReactNode
 }) {
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKey)
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      document.body.style.overflow = ''
-    }
-  }, [open, onClose])
-
   return (
-    <>
-      <div
-        className={`cy-drawer-overlay ${open ? 'is-open' : ''}`}
-        onClick={onClose}
-        aria-hidden={!open}
-      />
-      <aside
-        className={`cy-drawer ${open ? 'is-open' : ''}`}
-        style={{ width: `min(${width}px, 100vw)` }}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
+    <Sheet open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
+      <SheetContent
+        side="right"
+        className="w-full p-0"
+        style={{ maxWidth: `${width}px` }}
       >
-        <header className="cy-drawer__header">
-          <h2>{title}</h2>
-          <button type="button" className="cy-modal__close" onClick={onClose} aria-label="Close">
-            <X size={16} strokeWidth={1.75} />
-          </button>
+        <header className="border-b border-border bg-card px-5 py-4 pr-12">
+          <SheetTitle className="truncate text-base">{title}</SheetTitle>
+          <SheetDescription className="sr-only">{title}</SheetDescription>
         </header>
-        <div className="cy-drawer__body">{children}</div>
-      </aside>
-    </>
+        <div className="flex-1 overflow-y-auto p-5">{children}</div>
+      </SheetContent>
+    </Sheet>
   )
 }

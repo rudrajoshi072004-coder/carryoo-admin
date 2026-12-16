@@ -1,38 +1,34 @@
 import { useMemo, useState } from 'react'
+import { Plus, Eye, Gift, MapPin, Truck, Users } from 'lucide-react'
+import { toast } from 'sonner'
+import { SidePanel } from '@/components/ConfirmDialog'
+import { DataTable, type DataTableColumn } from '@/components/shared/DataTable'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { SearchInput } from '@/components/shared/SearchInput'
+import { StatusBadge } from '@/components/shared/StatusBadge'
+import { TableToolbar } from '@/components/shared/TableToolbar'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import {
-  Plus,
-  Filter,
-  Eye,
-  Gift,
-  MapPin,
-  Truck,
-  Users,
-} from 'lucide-react'
-import { SidePanel } from '../components/ConfirmDialog'
-import { PageHeader, Pagination } from '../components/PageHeader'
-import { useToast } from '../components/Toast'
-import { useAdminLanguage } from '../i18n/LanguageContext'
-import {
-  Button,
-  EmptyState,
-  SearchInput,
-  Skeleton,
-  StatusPill,
-} from '../components/ui'
-import { useAsyncData } from '../hooks/useAsyncData'
-import { matchesCustomerVehicleFilter, type CustomerAppVehicleFilter } from '../lib/customerVehicles'
-import { formatINR, paginate } from '../lib/utils'
-import { fetchIncentivesAdmin } from '../api/services/adminData'
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { useAdminLanguage } from '@/i18n/LanguageContext'
+import { useAsyncData } from '@/hooks/useAsyncData'
+import { matchesCustomerVehicleFilter, type CustomerAppVehicleFilter } from '@/lib/customerVehicles'
+import { formatINR, paginate } from '@/lib/utils'
+import { fetchIncentivesAdmin } from '@/api/services/adminData'
 import {
   incentiveTypes,
   incentiveStatuses,
-  incentiveCities,
   incentiveVehicles,
   type Incentive,
   type IncentiveType,
-  type IncentiveStatus,
-} from '../data/incentivesData'
-import './Incentives.css'
+} from '@/data/incentivesData'
 
 const PAGE_SIZE = 8
 
@@ -43,43 +39,21 @@ async function fetchIncentives() {
 const emptyForm = {
   name: '',
   type: 'Peak Hour' as IncentiveType,
-  city: 'Mumbai',
+  city: 'All cities',
   vehicle: '2 Wheeler',
   bonusAmount: '',
   period: '',
   description: '',
 }
 
-function IncentivesSkeleton() {
-  return (
-    <div className="cy-page" aria-busy="true">
-      <Skeleton variant="title" style={{ width: 280, height: 36 }} />
-      <div className="cy-table-card">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <div key={i} className="cy-skeleton--row">
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <Skeleton variant="title" style={{ width: '28%' }} />
-              <Skeleton variant="text" style={{ width: '60%' }} />
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
 export default function Incentives() {
   const { t } = useAdminLanguage()
-  const { toast } = useToast()
-  const { data: source, loading, error, setData } = useAsyncData(fetchIncentives, [])
-  const [items, setItems] = useState<Incentive[] | null>(null)
-
-  const incentives = items ?? source
+  const { data: source, loading, error, refetch } = useAsyncData(fetchIncentives, [])
 
   const [search, setSearch] = useState('')
-  const [typeFilter, setTypeFilter] = useState(incentiveTypes[0])
-  const [statusFilter, setStatusFilter] = useState(incentiveStatuses[0])
-  const [cityFilter, setCityFilter] = useState(incentiveCities[0])
+  const [typeFilter, setTypeFilter] = useState<string>(incentiveTypes[0])
+  const [statusFilter, setStatusFilter] = useState<string>(incentiveStatuses[0])
+  const [cityFilter, setCityFilter] = useState('All Cities')
   const [vehicleFilter, setVehicleFilter] = useState<CustomerAppVehicleFilter>(incentiveVehicles[0])
   const [page, setPage] = useState(1)
 
@@ -89,6 +63,7 @@ export default function Incentives() {
   const [form, setForm] = useState(emptyForm)
 
   const filtered = useMemo(() => {
+    const incentives = source
     if (!incentives) return []
     const q = search.trim().toLowerCase()
     return incentives.filter((inc) => {
@@ -105,12 +80,14 @@ export default function Incentives() {
 
       return matchesSearch && matchesType && matchesStatus && matchesCity && matchesVehicle
     })
-  }, [incentives, search, typeFilter, statusFilter, cityFilter, vehicleFilter])
+  }, [source, search, typeFilter, statusFilter, cityFilter, vehicleFilter])
 
-  const paged = useMemo(
-    () => paginate(filtered, page, PAGE_SIZE),
-    [filtered, page],
-  )
+  const paged = useMemo(() => paginate(filtered, page, PAGE_SIZE), [filtered, page])
+  const cityOptions = useMemo(() => {
+    const cities = new Set<string>()
+    for (const inc of source ?? []) cities.add(inc.city)
+    return ['All Cities', ...cities]
+  }, [source])
 
   const openDetail = (inc: Incentive) => {
     setSelected(inc)
@@ -118,34 +95,8 @@ export default function Incentives() {
   }
 
   const handleCreate = () => {
-    if (!form.name.trim() || !form.bonusAmount || !form.period.trim()) {
-      toast({ title: 'Missing fields', description: 'Fill name, bonus, and period.', tone: 'warning' })
-      return
-    }
-
-    const newItem: Incentive = {
-      id: `INC-${2400 + (incentives?.length ?? 0) + 1}`,
-      name: form.name.trim(),
-      type: form.type,
-      city: form.city,
-      vehicle: form.vehicle,
-      driversAssigned: 0,
-      bonusAmount: Number(form.bonusAmount),
-      status: 'Scheduled',
-      period: form.period.trim(),
-      description: form.description.trim() || 'New incentive program.',
-      assignedDrivers: [],
-    }
-
-    const next = [newItem, ...(incentives ?? [])]
-    setItems(next)
-    setData(next)
-    setCreateOpen(false)
-    setForm(emptyForm)
-    setPage(1)
-    toast({
-      title: 'Incentive created',
-      description: `${newItem.name} is scheduled for ${newItem.city}.`,
+    toast.warning('Cash bonuses are not an approved payout', {
+      description: 'Commission campaigns are created on Driver Offers. This form does not save a reward.',
     })
   }
 
@@ -158,243 +109,389 @@ export default function Incentives() {
     setPage(1)
   }
 
-  if (loading) return <IncentivesSkeleton />
-
-  if (error || !incentives) {
-    return (
-      <div className="cy-table-card">
-        <EmptyState
-          icon={<Gift size={24} strokeWidth={1.75} />}
-          title="Unable to load incentives"
-          description={error ?? 'Could not fetch incentive programs.'}
-          action={
-            <Button variant="primary" onClick={() => window.location.reload()}>
-              Retry
-            </Button>
-          }
-        />
-      </div>
-    )
-  }
+  const columns: DataTableColumn<Incentive>[] = useMemo(
+    () => [
+      {
+        key: 'program',
+        header: 'Program',
+        render: (inc) => (
+          <div>
+            <p className="text-xs font-medium text-foreground">{inc.name}</p>
+            <p className="font-mono text-[11px] text-muted-foreground">{inc.id}</p>
+          </div>
+        ),
+      },
+      {
+        key: 'type',
+        header: 'Type',
+        render: (inc) => <Badge variant="info">{inc.type}</Badge>,
+      },
+      {
+        key: 'city',
+        header: 'City',
+        render: (inc) => <span className="text-xs">{inc.city}</span>,
+      },
+      {
+        key: 'vehicle',
+        header: 'Vehicle',
+        render: (inc) => <span className="text-xs text-muted-foreground">{inc.vehicle}</span>,
+      },
+      {
+        key: 'drivers',
+        header: 'Drivers',
+        align: 'right',
+        render: (inc) => (
+          <span className="font-mono text-xs tabular-nums">
+            {inc.driversAssigned.toLocaleString('en-IN')}
+          </span>
+        ),
+      },
+      {
+        key: 'bonus',
+        header: 'Bonus',
+        align: 'right',
+        render: (inc) => (
+          <span className="font-mono text-xs font-semibold tabular-nums text-emerald-600">
+            {inc.rewardLabel ?? formatINR(inc.bonusAmount)}
+          </span>
+        ),
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        render: (inc) => <StatusBadge status={inc.status} tone={inc.status} />,
+      },
+      {
+        key: 'period',
+        header: 'Period',
+        render: (inc) => (
+          <span className="text-xs text-muted-foreground whitespace-nowrap">{inc.period}</span>
+        ),
+      },
+      {
+        key: 'actions',
+        header: '',
+        align: 'right',
+        render: (inc) => (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+            aria-label={`View ${inc.name}`}
+            onClick={(e) => {
+              e.stopPropagation()
+              openDetail(inc)
+            }}
+          >
+            <Eye className="h-4 w-4" />
+          </Button>
+        ),
+      },
+    ],
+    [],
+  )
 
   return (
-    <div className="incentives-page cy-page">
+    <div className="space-y-5">
       <PageHeader
         title={t('pages.incentives.title')}
         subtitle={t('pages.incentives.subtitle')}
         crumbs={[{ label: 'Operations' }, { label: 'Incentives' }]}
         actions={
-          <Button variant="primary" onClick={() => setCreateOpen(true)}>
-            <Plus size={16} strokeWidth={1.75} />
+          <Button size="sm" onClick={() => setCreateOpen(true)}>
+            <Plus className="h-3.5 w-3.5" />
             Create Incentive
           </Button>
         }
       />
 
-      <div className="cy-page__toolbar">
-        <div className="cy-page__toolbar-left">
-          <SearchInput
-            value={search}
-            onChange={(v) => { setSearch(v); setPage(1) }}
-            placeholder="Search incentives by name, ID, city…"
-            className="incentives-search"
-            aria-label="Search incentives"
-          />
-          <div className="cy-page__filters">
-            <span className="cy-page__filters-label">
-              <Filter size={14} strokeWidth={1.75} aria-hidden /> Filters
-            </span>
-            <select className="cy-select" value={typeFilter} onChange={(e) => { setTypeFilter(e.target.value as typeof typeFilter); setPage(1) }} aria-label="Filter by type">
-              {incentiveTypes.map((t) => <option key={t} value={t}>{t}</option>)}
-            </select>
-            <select className="cy-select" value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value as typeof statusFilter); setPage(1) }} aria-label="Filter by status">
-              {incentiveStatuses.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-            <select className="cy-select" value={cityFilter} onChange={(e) => { setCityFilter(e.target.value); setPage(1) }} aria-label="Filter by city">
-              {incentiveCities.map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
-            <select className="cy-select" value={vehicleFilter} onChange={(e) => { setVehicleFilter(e.target.value as CustomerAppVehicleFilter); setPage(1) }} aria-label="Filter by vehicle">
-              {incentiveVehicles.map((v) => <option key={v} value={v}>{v}</option>)}
-            </select>
-          </div>
+      <TableToolbar>
+        <SearchInput
+          value={search}
+          onChange={(v) => {
+            setSearch(v)
+            setPage(1)
+          }}
+          placeholder="Search incentives by name, ID, city…"
+          ariaLabel="Search incentives"
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            value={typeFilter}
+            onValueChange={(v) => {
+              setTypeFilter(v)
+              setPage(1)
+            }}
+          >
+            <SelectTrigger className="w-[140px]" aria-label="Filter by type">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {incentiveTypes.map((typeOpt) => (
+                <SelectItem key={typeOpt} value={typeOpt}>
+                  {typeOpt}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select
+            value={statusFilter}
+            onValueChange={(v) => {
+              setStatusFilter(v)
+              setPage(1)
+            }}
+          >
+            <SelectTrigger className="w-[135px]" aria-label="Filter by status">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {incentiveStatuses.map((s) => (
+                <SelectItem key={s} value={s}>
+                  {s}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select
+            value={cityFilter}
+            onValueChange={(v) => {
+              setCityFilter(v)
+              setPage(1)
+            }}
+          >
+            <SelectTrigger className="w-[135px]" aria-label="Filter by city">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {cityOptions.map((c) => (
+                <SelectItem key={c} value={c}>
+                  {c}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select
+            value={vehicleFilter}
+            onValueChange={(v) => {
+              setVehicleFilter(v as CustomerAppVehicleFilter)
+              setPage(1)
+            }}
+          >
+            <SelectTrigger className="w-[155px]" aria-label="Filter by vehicle">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {incentiveVehicles.map((v) => (
+                <SelectItem key={v} value={v}>
+                  {v}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
-      </div>
+      </TableToolbar>
 
-      <div className="cy-page__meta">
-        <span>Showing <strong>{filtered.length}</strong> of {incentives.length} programs</span>
-      </div>
+      <DataTable
+        data={paged.items}
+        columns={columns}
+        getRowKey={(inc) => inc.id}
+        loading={loading}
+        error={error}
+        onRetry={refetch}
+        onRowClick={openDetail}
+        emptyTitle="No incentives found"
+        emptyDescription="Adjust filters or create a new incentive program."
+        emptyAction={
+          <Button variant="outline" size="sm" onClick={clearFilters}>
+            Clear filters
+          </Button>
+        }
+        pagination={{
+          page: paged.page,
+          totalPages: paged.totalPages,
+          total: paged.total,
+          pageSize: PAGE_SIZE,
+          onPageChange: setPage,
+        }}
+      />
 
-      <div className="cy-table-card">
-        {filtered.length === 0 ? (
-          <EmptyState
-            icon={<Gift size={24} strokeWidth={1.75} />}
-            title="No incentives found"
-            description="Adjust filters or create a new incentive program."
-            action={<Button variant="secondary" onClick={clearFilters}>Clear filters</Button>}
-          />
-        ) : (
-          <>
-            <div className="cy-table-wrap">
-              <table className="cy-table incentives-table">
-                <thead>
-                  <tr>
-                    <th>Program</th>
-                    <th>Type</th>
-                    <th>City</th>
-                    <th>Vehicle</th>
-                    <th>Drivers</th>
-                    <th>Bonus</th>
-                    <th>Status</th>
-                    <th>Period</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {paged.items.map((inc) => (
-                    <tr
-                      key={inc.id}
-                      className="cy-table__row"
-                      onClick={() => openDetail(inc)}
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          openDetail(inc)
-                        }
-                      }}
-                    >
-                      <td>
-                        <div className="cy-table__primary">{inc.name}</div>
-                        <div className="cy-table__secondary">{inc.id}</div>
-                      </td>
-                      <td><span className={`inc-type inc-type--${inc.type.toLowerCase().replace(/\s+/g, '-')}`}>{inc.type}</span></td>
-                      <td>{inc.city}</td>
-                      <td>{inc.vehicle}</td>
-                      <td className="cy-table__mono">{inc.driversAssigned.toLocaleString('en-IN')}</td>
-                      <td className="cy-table__mono incentives-bonus">{formatINR(inc.bonusAmount)}</td>
-                      <td><StatusPill status={inc.status} tone={inc.status as IncentiveStatus} /></td>
-                      <td><span className="incentives-period">{inc.period}</span></td>
-                      <td>
-                        <div className="cy-actions" onClick={(e) => e.stopPropagation()}>
-                          <button type="button" className="cy-action-btn" title="View details" aria-label={`View ${inc.name}`} onClick={() => openDetail(inc)}>
-                            <Eye size={15} strokeWidth={1.75} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <Pagination
-              page={paged.page}
-              totalPages={paged.totalPages}
-              total={paged.total}
-              pageSize={PAGE_SIZE}
-              onPageChange={setPage}
-            />
-          </>
-        )}
-      </div>
-
-      <SidePanel open={createOpen} title="Create Incentive" onClose={() => setCreateOpen(false)} width={520}>
-        <form className="inc-form" onSubmit={(e) => { e.preventDefault(); handleCreate() }}>
-          <label className="inc-form__field">
+      <SidePanel
+        open={createOpen}
+        title="Create Incentive"
+        onClose={() => setCreateOpen(false)}
+        width={520}
+      >
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault()
+            handleCreate()
+          }}
+        >
+          <label className="block space-y-1.5 text-xs font-medium">
             <span>Program name</span>
-            <input type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Mumbai Evening Rush" />
+            <Input
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="e.g. Mumbai Evening Rush"
+            />
           </label>
-          <div className="inc-form__row">
-            <label className="inc-form__field">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5 text-xs font-medium">
               <span>Type</span>
-              <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as IncentiveType })}>
-                {incentiveTypes.filter((t) => t !== 'All Types').map((t) => <option key={t} value={t}>{t}</option>)}
-              </select>
-            </label>
-            <label className="inc-form__field">
+              <Select
+                value={form.type}
+                onValueChange={(v) => setForm({ ...form, type: v as IncentiveType })}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {incentiveTypes
+                    .filter((typeOpt) => typeOpt !== 'All Types')
+                    .map((typeOpt) => (
+                      <SelectItem key={typeOpt} value={typeOpt}>
+                        {typeOpt}
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <label className="space-y-1.5 text-xs font-medium">
               <span>Bonus amount (₹)</span>
-              <input type="number" min={0} value={form.bonusAmount} onChange={(e) => setForm({ ...form, bonusAmount: e.target.value })} placeholder="150" />
+              <Input
+                type="number"
+                min={0}
+                value={form.bonusAmount}
+                onChange={(e) => setForm({ ...form, bonusAmount: e.target.value })}
+                placeholder="150"
+              />
             </label>
           </div>
-          <div className="inc-form__row">
-            <label className="inc-form__field">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5 text-xs font-medium">
               <span>City</span>
-              <select value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })}>
-                {incentiveCities.filter((c) => c !== 'All Cities').map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
-            </label>
-            <label className="inc-form__field">
+              <Select value={form.city} onValueChange={(v) => setForm({ ...form, city: v })}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(cityOptions.filter((c) => c !== 'All Cities').length
+                    ? cityOptions.filter((c) => c !== 'All Cities')
+                    : ['All cities']
+                  ).map((c) => (
+                      <SelectItem key={c} value={c}>
+                        {c}
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5 text-xs font-medium">
               <span>Vehicle</span>
-              <select value={form.vehicle} onChange={(e) => setForm({ ...form, vehicle: e.target.value })}>
-                {incentiveVehicles.filter((v) => v !== 'All Vehicles').map((v) => <option key={v} value={v}>{v}</option>)}
-              </select>
-            </label>
+              <Select value={form.vehicle} onValueChange={(v) => setForm({ ...form, vehicle: v })}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {incentiveVehicles
+                    .filter((v) => v !== 'All Vehicles')
+                    .map((v) => (
+                      <SelectItem key={v} value={v}>
+                        {v}
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
-          <label className="inc-form__field">
+          <label className="block space-y-1.5 text-xs font-medium">
             <span>Period</span>
-            <input type="text" value={form.period} onChange={(e) => setForm({ ...form, period: e.target.value })} placeholder="Mon–Fri · 5:00 PM – 9:00 PM" />
+            <Input
+              value={form.period}
+              onChange={(e) => setForm({ ...form, period: e.target.value })}
+              placeholder="Mon–Fri · 5:00 PM – 9:00 PM"
+            />
           </label>
-          <label className="inc-form__field">
+          <label className="block space-y-1.5 text-xs font-medium">
             <span>Description</span>
-            <textarea rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="Describe eligibility and bonus rules…" />
+            <textarea
+              rows={3}
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              placeholder="Describe eligibility and bonus rules…"
+              className="w-full rounded-lg border border-input bg-card px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
           </label>
-          <div className="inc-form__actions">
-            <Button variant="secondary" onClick={() => setCreateOpen(false)}>Cancel</Button>
-            <Button variant="primary" type="submit">Create Incentive</Button>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit">Create Incentive</Button>
           </div>
         </form>
       </SidePanel>
 
-      <SidePanel open={detailOpen} title={selected?.name ?? 'Incentive Details'} onClose={() => setDetailOpen(false)} width={520}>
+      <SidePanel
+        open={detailOpen}
+        title={selected?.name ?? 'Incentive Details'}
+        onClose={() => setDetailOpen(false)}
+        width={520}
+      >
         {selected ? (
-          <div className="inc-detail">
-            <div className="inc-detail__meta">
-              <StatusPill status={selected.status} tone={selected.status} />
-              <span className="inc-detail__id">{selected.id}</span>
+          <div className="space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <StatusBadge status={selected.status} tone={selected.status} />
+              <span className="font-mono text-muted-foreground">{selected.id}</span>
             </div>
-            <p className="inc-detail__desc">{selected.description}</p>
+            <p className="text-sm text-foreground">{selected.description}</p>
 
-            <div className="inc-detail__grid">
-              <div className="inc-detail__card">
-                <MapPin size={16} strokeWidth={1.75} />
+            <div className="grid grid-cols-2 gap-3">
+              <div className="flex items-center gap-2.5 rounded-xl border border-border bg-card p-3">
+                <MapPin className="h-4 w-4 text-primary" />
                 <div>
-                  <span className="inc-detail__label">City</span>
-                  <strong>{selected.city}</strong>
+                  <p className="text-[11px] text-muted-foreground">City</p>
+                  <p className="font-semibold text-foreground">{selected.city}</p>
                 </div>
               </div>
-              <div className="inc-detail__card">
-                <Truck size={16} strokeWidth={1.75} />
+              <div className="flex items-center gap-2.5 rounded-xl border border-border bg-card p-3">
+                <Truck className="h-4 w-4 text-primary" />
                 <div>
-                  <span className="inc-detail__label">Vehicle</span>
-                  <strong>{selected.vehicle}</strong>
+                  <p className="text-[11px] text-muted-foreground">Vehicle</p>
+                  <p className="font-semibold text-foreground">{selected.vehicle}</p>
                 </div>
               </div>
-              <div className="inc-detail__card">
-                <Users size={16} strokeWidth={1.75} />
+              <div className="flex items-center gap-2.5 rounded-xl border border-border bg-card p-3">
+                <Users className="h-4 w-4 text-primary" />
                 <div>
-                  <span className="inc-detail__label">Drivers assigned</span>
-                  <strong>{selected.driversAssigned.toLocaleString('en-IN')}</strong>
+                  <p className="text-[11px] text-muted-foreground">Drivers assigned</p>
+                  <p className="font-semibold tabular-nums text-foreground">
+                    {selected.driversAssigned.toLocaleString('en-IN')}
+                  </p>
                 </div>
               </div>
-              <div className="inc-detail__card">
-                <Gift size={16} strokeWidth={1.75} />
+              <div className="flex items-center gap-2.5 rounded-xl border border-border bg-card p-3">
+                <Gift className="h-4 w-4 text-emerald-600" />
                 <div>
-                  <span className="inc-detail__label">Bonus</span>
-                  <strong>{formatINR(selected.bonusAmount)}</strong>
+                  <p className="text-[11px] text-muted-foreground">Reward</p>
+                  <p className="font-semibold tabular-nums text-foreground">
+                    {selected.rewardLabel ?? formatINR(selected.bonusAmount)}
+                  </p>
                 </div>
               </div>
             </div>
 
-            <div className="inc-detail__section">
-              <h3>Assignment</h3>
-              <p className="inc-detail__period">{selected.period}</p>
+            <div className="rounded-xl border border-border bg-muted/40 p-3.5 space-y-1">
+              <p className="font-semibold text-foreground">Assignment</p>
+              <p className="text-muted-foreground">{selected.period}</p>
               {selected.targetTrips ? (
-                <p className="inc-detail__target">Trip target: {selected.targetTrips} trips</p>
+                <p className="text-muted-foreground">Trip target: {selected.targetTrips} trips</p>
               ) : null}
             </div>
 
-            <div className="inc-detail__section">
-              <h3>Assigned drivers</h3>
-              <ul className="inc-detail__drivers">
+            <div className="space-y-1.5">
+              <p className="font-semibold text-foreground">Assigned drivers</p>
+              <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
                 {selected.assignedDrivers.map((d) => (
                   <li key={d}>{d}</li>
                 ))}

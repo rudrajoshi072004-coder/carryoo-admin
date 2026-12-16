@@ -1,327 +1,578 @@
 import { useMemo, useState } from 'react'
 import {
-  Wallet,
   ArrowDownLeft,
   ArrowUpRight,
-  Gift,
-  Users,
   Banknote,
-  TrendingUp,
+  CheckCircle2,
+  Clock,
+  Wallet as WalletIcon,
+  XCircle,
 } from 'lucide-react'
+import { toast } from 'sonner'
+import { SidePanel } from '@/components/ConfirmDialog'
+import { StatCard } from '@/components/dashboard/StatCard'
+import { DataTable, type DataTableColumn } from '@/components/shared/DataTable'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { StatusBadge } from '@/components/shared/StatusBadge'
+import { Button } from '@/components/ui/button'
 import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
-import KpiCard from '../components/KpiCard'
-import { useAdminLanguage } from '../i18n/LanguageContext'
-import { PageHeader, Pagination } from '../components/PageHeader'
-import { SidePanel } from '../components/ConfirmDialog'
-import { useToast } from '../components/Toast'
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
 import {
-  Button,
-  Card,
-  CardBody,
-  CardHeader,
-  EmptyState,
-  Skeleton,
-  StatusPill,
-} from '../components/ui'
-import { useAsyncData } from '../hooks/useAsyncData'
-import { formatINR, formatINRCompact, paginate } from '../lib/utils'
-import { fetchWallet, type WalletHistoryEntry } from '../data/walletData'
-import './Wallet.css'
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useAuth } from '@/context/AuthContext'
+import { useAdminLanguage } from '@/i18n/LanguageContext'
+import { useAsyncData } from '@/hooks/useAsyncData'
+import { formatINR, formatINRCompact, paginate } from '@/lib/utils'
+import { fetchWallet, type WalletHistoryEntry } from '@/data/walletData'
+import { listPayouts, updatePayoutStatus, type PayoutApiRecord } from '@/api/services/ops'
 
-const PAGE_SIZE = 8
+const PAGE_SIZE = 10
 
-const chartTooltipStyle = {
-  background: 'var(--cy-surface)',
-  border: '1px solid var(--cy-border)',
-  borderRadius: 12,
-  fontSize: 12,
-  boxShadow: 'var(--cy-shadow-md)',
+const PAYOUT_STATUS_FILTERS = [
+  'all',
+  'requested',
+  'approved',
+  'queued',
+  'submitted',
+  'processing',
+  'processed',
+  'rejected',
+  'cancelled',
+  'failed',
+  'reversed',
+  'reconciliation_required',
+] as const
+
+function formatDateTime(iso?: string) {
+  if (!iso) return '—'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return '—'
+  return new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date)
 }
 
-const axisTick = { fill: 'var(--cy-text-muted)', fontSize: 11 }
+function payoutTone(status: string): string {
+  switch (status.toLowerCase()) {
+    case 'processed':
+      return 'completed'
+    case 'approved':
+      return 'active'
+    case 'requested':
+      return 'pending'
+    case 'queued':
+    case 'submitted':
+    case 'processing':
+    case 'reconciliation_required':
+      return 'warning'
+    case 'rejected':
+      return 'failed'
+    default:
+      return 'outline'
+  }
+}
 
-function WalletSkeleton() {
-  return (
-    <div className="wallet cy-page" aria-busy="true">
-      <Skeleton variant="title" style={{ width: 200, marginBottom: 8 }} />
-      <Skeleton variant="text" style={{ width: 360, marginBottom: 20 }} />
-      <div className="cy-skeleton-grid cy-skeleton-grid--kpis">
-        {Array.from({ length: 5 }).map((_, i) => (
-          <Skeleton key={i} variant="card" />
-        ))}
-      </div>
-      <div className="wallet__charts-skeleton">
-        <Skeleton variant="card" />
-        <Skeleton variant="card" />
-      </div>
-      <div className="cy-table-card" style={{ marginTop: 20 }}>
-        {Array.from({ length: 6 }).map((_, i) => (
-          <div key={i} className="cy-skeleton--row">
-            <Skeleton variant="text" style={{ width: '100%' }} />
-          </div>
-        ))}
-      </div>
-    </div>
-  )
+async function fetchWalletAndPayouts() {
+  const [walletData, payouts] = await Promise.all([fetchWallet(), listPayouts()])
+  return { walletData, payouts }
 }
 
 export default function WalletPage() {
   const { t } = useAdminLanguage()
-  const { data, loading, error } = useAsyncData(fetchWallet, [])
-  const { toast } = useToast()
-  const [page, setPage] = useState(1)
-  const [selected, setSelected] = useState<WalletHistoryEntry | null>(null)
-  const [panelOpen, setPanelOpen] = useState(false)
+  const { hasPermission } = useAuth()
+  const { data, loading, error, refetch } = useAsyncData(fetchWalletAndPayouts, [])
+  const [ledgerPage, setLedgerPage] = useState(1)
+  const [payoutPage, setPayoutPage] = useState(1)
+  const [payoutStatusFilter, setPayoutStatusFilter] = useState<(typeof PAYOUT_STATUS_FILTERS)[number]>('all')
+  const [selectedLedger, setSelectedLedger] = useState<WalletHistoryEntry | null>(null)
+  const [ledgerPanelOpen, setLedgerPanelOpen] = useState(false)
 
-  const paged = useMemo(() => {
-    if (!data) return { page: 1, totalPages: 1, total: 0, items: [] as WalletHistoryEntry[] }
-    return paginate(data.history, page, PAGE_SIZE)
-  }, [data, page])
+  const [selectedPayout, setSelectedPayout] = useState<PayoutApiRecord | null>(null)
+  const [actionMode, setActionMode] = useState<'approved' | 'rejected' | null>(null)
+  const [actionNotes, setActionNotes] = useState('')
+  const [submittingPayout, setSubmittingPayout] = useState(false)
 
-  const openEntry = (entry: WalletHistoryEntry) => {
-    setSelected(entry)
-    setPanelOpen(true)
-  }
+  const canApprovePayout = hasPermission('payouts.approve')
+  const canRejectPayout = hasPermission('payouts.reject')
 
-  if (loading) return <WalletSkeleton />
+  const summary = data?.walletData.summary
+  const history = useMemo(() => data?.walletData.history ?? [], [data])
+  const payouts = useMemo(() => data?.payouts ?? [], [data])
 
-  if (error || !data) {
-    return (
-      <Card>
-        <EmptyState
-          icon={<Wallet size={24} strokeWidth={1.75} />}
-          title="Unable to load wallet"
-          description={error ?? 'Could not fetch wallet data.'}
-          action={
-            <Button variant="primary" onClick={() => window.location.reload()}>
-              Retry
-            </Button>
-          }
-        />
-      </Card>
+  const filteredPayouts = useMemo(() => {
+    if (payoutStatusFilter === 'all') return payouts
+    return payouts.filter((p) => String(p.status).toLowerCase() === payoutStatusFilter)
+  }, [payouts, payoutStatusFilter])
+
+  const pagedLedger = useMemo(() => paginate(history, ledgerPage, PAGE_SIZE), [history, ledgerPage])
+  const pagedPayouts = useMemo(() => paginate(filteredPayouts, payoutPage, PAGE_SIZE), [filteredPayouts, payoutPage])
+
+  const pendingPayoutStats = useMemo(() => {
+    const active = payouts.filter((p) =>
+      ['requested', 'approved', 'queued', 'submitted', 'processing', 'reconciliation_required'].includes(
+        String(p.status),
+      ),
     )
+    const total = active.reduce((s, p) => s + (Number.parseFloat(String(p.amount ?? '0')) || 0), 0)
+    return { count: active.length, total }
+  }, [payouts])
+
+  const openPayoutAction = (payout: PayoutApiRecord, mode: 'approved' | 'rejected') => {
+    setSelectedPayout(payout)
+    setActionMode(mode)
+    setActionNotes('')
   }
 
-  const { summary, flowSeries, balanceSeries } = data
+  const handleConfirmPayoutAction = async () => {
+    if (!selectedPayout || !actionMode || submittingPayout) return
+    if (actionMode === 'rejected' && !actionNotes.trim()) {
+      toast.error('Rejection reason is required')
+      return
+    }
+    setSubmittingPayout(true)
+    try {
+      await updatePayoutStatus(selectedPayout.id, {
+        status: actionMode,
+        notes: actionNotes.trim() || undefined,
+      })
+      toast.success(
+        actionMode === 'approved'
+          ? 'Payout approved (awaiting automated provider execution)'
+          : 'Payout rejected and wallet balance restored',
+      )
+      setActionMode(null)
+      setSelectedPayout(null)
+      await refetch()
+    } catch (err: unknown) {
+      const msg =
+        err && typeof err === 'object' && 'message' in err
+          ? String((err as { message: string }).message)
+          : 'Unable to update payout status'
+      toast.error('Payout update failed', { description: msg })
+    } finally {
+      setSubmittingPayout(false)
+    }
+  }
+
+  const payoutColumns: DataTableColumn<PayoutApiRecord>[] = useMemo(
+    () => [
+      {
+        key: 'ref',
+        header: 'Payout Ref',
+        render: (p) => (
+          <span className="font-mono text-xs font-medium text-primary whitespace-nowrap">
+            {p.payout_reference || `PAY-${String(p.id).slice(-6).toUpperCase()}`}
+          </span>
+        ),
+      },
+      {
+        key: 'driver',
+        header: 'Driver',
+        render: (p) => (
+          <div className="min-w-0">
+            <p className="truncate font-medium text-foreground">{p.driver_name || 'Driver'}</p>
+            <p className="text-xs text-muted-foreground">{p.driver_phone || String(p.id)}</p>
+          </div>
+        ),
+      },
+      {
+        key: 'destination',
+        header: 'Destination',
+        render: (p) => (
+          <span className="font-mono text-xs text-muted-foreground whitespace-nowrap">
+            {p.masked_destination || '—'}
+          </span>
+        ),
+      },
+      {
+        key: 'amount',
+        header: 'Requested',
+        align: 'right',
+        render: (p) => (
+          <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+            {formatINR(Number.parseFloat(String(p.amount ?? '0')) || 0)}
+          </span>
+        ),
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        render: (p) => <StatusBadge status={String(p.status).toUpperCase()} tone={payoutTone(String(p.status))} />,
+      },
+      {
+        key: 'execution',
+        header: 'Execution',
+        render: (p) => (
+          <div className="max-w-[180px] text-xs">
+            <p className="text-foreground">{p.execution_status || p.status}</p>
+            <p className="text-muted-foreground">{p.beneficiary_verification_status || 'Beneficiary verification unavailable'}</p>
+          </div>
+        ),
+      },
+      {
+        key: 'review',
+        header: 'Review Info',
+        render: (p) => (
+          <div className="max-w-[200px] truncate text-xs text-muted-foreground">
+            {p.processed_by_phone ? `By ${p.processed_by_phone}` : 'Unreviewed'}
+            {p.processed_reference ? ` · ${p.processed_reference}` : ''}
+            {p.notes ? ` · ${p.notes}` : ''}
+          </div>
+        ),
+      },
+      {
+        key: 'date',
+        header: 'Requested At',
+        render: (p) => (
+          <span className="text-xs text-muted-foreground whitespace-nowrap">
+            {formatDateTime(p.created_at)}
+          </span>
+        ),
+      },
+      {
+        key: 'actions',
+        header: 'Actions',
+        align: 'right',
+        render: (p) => {
+          const st = String(p.status).toLowerCase()
+          const isRequested = st === 'requested'
+          const isApproved = st === 'approved'
+          if (!isRequested && !isApproved) {
+            return <span className="text-xs text-muted-foreground">Finalized</span>
+          }
+          return (
+            <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+              {isRequested && canApprovePayout ? (
+                <Button size="sm" variant="outline" onClick={() => openPayoutAction(p, 'approved')}>
+                  <CheckCircle2 className="h-3 w-3" />
+                  Approve
+                </Button>
+              ) : null}
+              {isApproved ? (
+                <span className="text-xs text-muted-foreground whitespace-nowrap">Awaiting Provider</span>
+              ) : null}
+              {(isRequested || isApproved) && canRejectPayout ? (
+                <Button size="sm" variant="destructive" onClick={() => openPayoutAction(p, 'rejected')}>
+                  <XCircle className="h-3 w-3" />
+                  Reject
+                </Button>
+              ) : null}
+            </div>
+          )
+        },
+      },
+    ],
+    [canApprovePayout, canRejectPayout],
+  )
+
+  const ledgerColumns: DataTableColumn<WalletHistoryEntry>[] = useMemo(
+    () => [
+      {
+        key: 'id',
+        header: 'Entry ID',
+        render: (entry) => (
+          <span className="font-mono text-xs font-medium text-primary whitespace-nowrap">
+            {entry.id.slice(0, 8).toUpperCase()}
+          </span>
+        ),
+      },
+      {
+        key: 'type',
+        header: 'Type',
+        render: (entry) => <StatusBadge status={entry.type} tone={entry.type === 'Credit' ? 'completed' : 'pending'} />,
+      },
+      {
+        key: 'description',
+        header: 'Description',
+        render: (entry) => (
+          <span className="max-w-[240px] truncate text-sm text-foreground block">{entry.description}</span>
+        ),
+      },
+      {
+        key: 'party',
+        header: 'Reference',
+        render: (entry) => <span className="font-mono text-xs text-muted-foreground">{entry.party || '—'}</span>,
+      },
+      {
+        key: 'amount',
+        header: 'Amount',
+        align: 'right',
+        render: (entry) => {
+          const isDebit = entry.type === 'Debit' || entry.type === 'Withdrawal'
+          return (
+            <span
+              className={`font-mono font-semibold tabular-nums whitespace-nowrap ${
+                isDebit ? 'text-destructive' : 'text-[var(--status-success-text)]'
+              }`}
+            >
+              {isDebit ? '−' : '+'}
+              {formatINR(Math.abs(entry.amount))}
+            </span>
+          )
+        },
+      },
+      {
+        key: 'balance',
+        header: 'Balance After',
+        align: 'right',
+        render: (entry) => (
+          <span className="font-mono text-xs tabular-nums text-muted-foreground whitespace-nowrap">
+            {formatINR(entry.balance)}
+          </span>
+        ),
+      },
+      {
+        key: 'timestamp',
+        header: 'Timestamp',
+        render: (entry) => (
+          <span className="text-xs text-muted-foreground whitespace-nowrap">
+            {entry.date}, {entry.time}
+          </span>
+        ),
+      },
+    ],
+    [],
+  )
 
   return (
-    <div className="wallet cy-page">
+    <div className="space-y-6">
       <PageHeader
-        title={t('pages.wallet.title')}
-        subtitle={`Platform wallet balance ${formatINRCompact(summary.balance)} · Credits, debits & payouts`}
+        title={t('wallet.title')}
+        subtitle={t('wallet.subtitle')}
         crumbs={[
           { label: 'Dashboard', to: '/' },
           { label: 'Finance' },
-          { label: 'Wallet' },
+          { label: 'Wallet & Payouts' },
         ]}
       />
 
-      <section className="wallet__kpis" aria-label="Wallet summary">
-        <KpiCard
-          title="Total Credits"
-          value={formatINRCompact(summary.credits)}
-          growth={9.4}
-          icon={ArrowDownLeft}
-          sparkline={[380, 395, 410, 420, 430, 440, 448]}
-          accent="var(--cy-success)"
-        />
-        <KpiCard
-          title="Total Debits"
-          value={formatINRCompact(summary.debits)}
-          growth={5.1}
-          icon={ArrowUpRight}
-          sparkline={[220, 228, 235, 240, 248, 255, 262]}
-          accent="var(--cy-danger)"
-        />
-        <KpiCard
-          title="Bonuses"
-          value={formatINRCompact(summary.bonus)}
-          growth={12.8}
-          icon={Gift}
-          sparkline={[14, 15, 16, 17, 17.5, 18, 18.6]}
-          accent="var(--cy-warning)"
-        />
-        <KpiCard
-          title="Referral Earnings"
-          value={formatINRCompact(summary.referral)}
-          growth={6.6}
-          icon={Users}
-          sparkline={[8.2, 8.6, 8.9, 9.1, 9.3, 9.4, 9.42]}
-          accent="var(--cy-info)"
-        />
-        <KpiCard
-          title="Withdrawals"
-          value={formatINRCompact(summary.withdrawals)}
-          growth={-2.4}
-          icon={Banknote}
-          sparkline={[150, 148, 146, 145, 144, 144, 144]}
-          accent="#475569"
-        />
-      </section>
-
-      <section className="wallet__charts" aria-label="Wallet charts">
-        <Card className="wallet-chart-card">
-          <CardHeader title="Wallet Flow" subtitle="Daily credits vs debits (₹ thousands)" />
-          <CardBody className="wallet-chart-body">
-            <ResponsiveContainer width="100%" height={260}>
-              <BarChart data={flowSeries} barGap={4}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--cy-border)" vertical={false} />
-                <XAxis dataKey="day" tick={axisTick} axisLine={false} tickLine={false} />
-                <YAxis tick={axisTick} axisLine={false} tickLine={false} width={40} />
-                <Tooltip contentStyle={chartTooltipStyle} />
-                <Legend wrapperStyle={{ fontSize: 12, color: 'var(--cy-text-secondary)' }} iconType="circle" iconSize={8} />
-                <Bar dataKey="credits" name="Credits" fill="var(--cy-primary)" radius={[6, 6, 0, 0]} maxBarSize={28} />
-                <Bar dataKey="debits" name="Debits" fill="#93c5fd" radius={[6, 6, 0, 0]} maxBarSize={28} />
-              </BarChart>
-            </ResponsiveContainer>
-          </CardBody>
-        </Card>
-
-        <Card className="wallet-chart-card">
-          <CardHeader title="Balance Trend" subtitle="Platform wallet balance (₹ lakhs)" />
-          <CardBody className="wallet-chart-body">
-            <ResponsiveContainer width="100%" height={260}>
-              <AreaChart data={balanceSeries}>
-                <defs>
-                  <linearGradient id="walletBalFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--cy-primary)" stopOpacity={0.18} />
-                    <stop offset="100%" stopColor="var(--cy-primary)" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--cy-border)" vertical={false} />
-                <XAxis dataKey="day" tick={axisTick} axisLine={false} tickLine={false} />
-                <YAxis tick={axisTick} axisLine={false} tickLine={false} width={36} domain={['dataMin - 0.2', 'dataMax + 0.2']} />
-                <Tooltip
-                  contentStyle={chartTooltipStyle}
-                  formatter={(value) => [`₹${Number(value).toFixed(2)}L`, 'Balance']}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="balance"
-                  stroke="var(--cy-primary)"
-                  strokeWidth={2}
-                  fill="url(#walletBalFill)"
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </CardBody>
-        </Card>
-      </section>
-
-      <Card>
-        <CardHeader
-          title="Wallet History"
-          subtitle="Recent credits, debits, and payouts"
-          action={
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() =>
-                toast({ title: 'Statement requested', description: 'PDF will be emailed shortly', tone: 'info' })
-              }
-            >
-              <TrendingUp size={14} strokeWidth={1.75} />
-              Get Statement
-            </Button>
-          }
-        />
-        {data.history.length === 0 ? (
-          <EmptyState
-            icon={<Wallet size={24} strokeWidth={1.75} />}
-            title="No wallet activity"
-            description="Wallet transactions will appear here."
+      {summary ? (
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5" aria-label="Wallet summary">
+          <StatCard
+            title="Current Balances"
+            value={formatINRCompact(summary.balance)}
+            icon={WalletIcon}
+            accent="#2563eb"
           />
-        ) : (
-          <>
-            <div className="cy-table-wrap">
-              <table className="cy-table wallet-table">
-                <thead>
-                  <tr>
-                    <th>Entry ID</th>
-                    <th>Type</th>
-                    <th>Description</th>
-                    <th>Amount</th>
-                    <th>Balance</th>
-                    <th>Status</th>
-                    <th>Time</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {paged.items.map((entry) => (
-                    <tr
-                      key={entry.id}
-                      className="cy-table__row"
-                      onClick={() => openEntry(entry)}
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          openEntry(entry)
-                        }
-                      }}
-                    >
-                      <td className="cy-table__mono cy-table__link">{entry.id}</td>
-                      <td>{entry.type}</td>
-                      <td>
-                        <div className="cy-table__primary">{entry.description}</div>
-                        {entry.party ? <div className="cy-table__secondary">{entry.party}</div> : null}
-                      </td>
-                      <td className={`cy-table__mono wallet-amount ${entry.amount >= 0 ? 'wallet-amount--credit' : 'wallet-amount--debit'}`}>
-                        {entry.amount >= 0 ? '+' : ''}{formatINR(Math.abs(entry.amount))}
-                      </td>
-                      <td className="cy-table__mono">{formatINR(entry.balance)}</td>
-                      <td><StatusPill status={entry.status} /></td>
-                      <td>
-                        <div className="cy-table__primary">{entry.time}</div>
-                        <div className="cy-table__secondary">{entry.date}</div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <StatCard
+            title="Ledger Credits"
+            value={formatINRCompact(summary.credits)}
+            icon={ArrowDownLeft}
+            accent="#22c55e"
+          />
+          <StatCard
+            title="Ledger Debits"
+            value={formatINRCompact(summary.debits)}
+            icon={ArrowUpRight}
+            accent="#ef4444"
+          />
+          <StatCard
+            title="Processed Payouts"
+            value={formatINRCompact(summary.withdrawals)}
+            icon={Banknote}
+            accent="#475569"
+          />
+          <StatCard
+            title={`Pending Payouts (${pendingPayoutStats.count})`}
+            value={formatINRCompact(pendingPayoutStats.total)}
+            icon={Clock}
+            accent="#f59e0b"
+          />
+        </section>
+      ) : null}
+
+      <Tabs defaultValue="payouts" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabsList>
+            <TabsTrigger value="payouts">Withdrawal Requests ({payouts.length})</TabsTrigger>
+            <TabsTrigger value="ledger">Wallet Ledger ({history.length})</TabsTrigger>
+          </TabsList>
+        </div>
+
+        <TabsContent value="payouts" className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-xs text-muted-foreground">
+              A withdrawal request reserves its balance. Approval records authorization only; rejecting or cancelling a pending request releases the reservation.
+            </p>
+            <Select
+              value={payoutStatusFilter}
+              onValueChange={(v) => {
+                setPayoutStatusFilter(v as (typeof PAYOUT_STATUS_FILTERS)[number])
+                setPayoutPage(1)
+              }}
+            >
+              <SelectTrigger className="w-[160px]" aria-label="Filter payouts by status">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PAYOUT_STATUS_FILTERS.map((s) => (
+                  <SelectItem key={s} value={s}>
+                    {s === 'all' ? 'All Statuses' : s.toUpperCase()}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <DataTable
+            columns={payoutColumns}
+            data={pagedPayouts.items}
+            loading={loading}
+            error={error}
+            onRetry={refetch}
+            getRowKey={(p) => p.id}
+            emptyTitle="No payout requests"
+            emptyDescription="Driver withdrawal requests will appear here."
+            pagination={{
+              page: pagedPayouts.page,
+              totalPages: pagedPayouts.totalPages,
+              total: pagedPayouts.total,
+              pageSize: PAGE_SIZE,
+              onPageChange: setPayoutPage,
+            }}
+          />
+        </TabsContent>
+
+        <TabsContent value="ledger" className="space-y-4">
+          <DataTable
+            columns={ledgerColumns}
+            data={pagedLedger.items}
+            loading={loading}
+            error={error}
+            onRetry={refetch}
+            getRowKey={(entry) => entry.id}
+            onRowClick={(entry) => {
+              setSelectedLedger(entry)
+              setLedgerPanelOpen(true)
+            }}
+            emptyTitle="No wallet ledger entries"
+            emptyDescription="Ledger credits and debits will appear here as trips and payouts settle."
+            pagination={{
+              page: pagedLedger.page,
+              totalPages: pagedLedger.totalPages,
+              total: pagedLedger.total,
+              pageSize: PAGE_SIZE,
+              onPageChange: setLedgerPage,
+            }}
+          />
+        </TabsContent>
+      </Tabs>
+
+      <Dialog open={Boolean(actionMode && selectedPayout)} onOpenChange={(open) => !open && setActionMode(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {actionMode === 'approved' ? 'Approve Payout Request' : 'Reject Payout Request'}
+            </DialogTitle>
+            <DialogDescription>
+              {selectedPayout
+                ? `${selectedPayout.payout_reference ?? selectedPayout.id} · ${selectedPayout.driver_name || selectedPayout.driver_phone || 'Driver'} · ${formatINR(Number.parseFloat(String(selectedPayout.amount ?? '0')) || 0)}`
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-2">
+            {actionMode === 'approved' ? (
+              <p className="rounded-md border border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+                Approval records Super Admin authorization only. Automated bank payout execution is unavailable until
+                verified provider integration is configured; approved payouts are not marked transferred.
+              </p>
+            ) : null}
+            {actionMode === 'rejected' ? (
+              <p className="rounded-md border border-destructive/30 bg-[var(--status-danger-bg)] px-3 py-2 text-xs text-destructive">
+                Rejecting this payout will atomically refund the reserved amount back to the driver&apos;s wallet.
+              </p>
+            ) : null}
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-foreground">
+                {actionMode === 'rejected' ? 'Rejection Reason (required)' : 'Notes (optional)'}
+              </label>
+              <Input
+                value={actionNotes}
+                onChange={(e) => setActionNotes(e.target.value)}
+                placeholder={actionMode === 'rejected' ? 'Enter reason for rejecting payout…' : 'Optional review note…'}
+              />
             </div>
-            <Pagination
-              page={paged.page}
-              totalPages={paged.totalPages}
-              total={paged.total}
-              pageSize={PAGE_SIZE}
-              onPageChange={setPage}
-            />
-          </>
-        )}
-      </Card>
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setActionMode(null)} disabled={submittingPayout}>
+              Cancel
+            </Button>
+            <Button
+              variant={actionMode === 'rejected' ? 'destructive' : 'default'}
+              onClick={handleConfirmPayoutAction}
+              disabled={submittingPayout}
+            >
+              {submittingPayout ? 'Updating…' : 'Confirm'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <SidePanel
-        open={panelOpen}
-        title={selected?.id ?? 'Wallet Entry'}
-        onClose={() => setPanelOpen(false)}
+        open={ledgerPanelOpen}
+        title={selectedLedger ? `Entry ${selectedLedger.id.slice(0, 8).toUpperCase()}` : 'Ledger entry'}
+        onClose={() => setLedgerPanelOpen(false)}
       >
-        {selected ? (
-          <div className="wallet__panel">
-            <dl className="wallet__panel-dl">
-              <div><dt>Type</dt><dd>{selected.type}</dd></div>
-              <div><dt>Status</dt><dd><StatusPill status={selected.status} /></dd></div>
-              <div><dt>Amount</dt>
-                <dd className={selected.amount >= 0 ? 'wallet-amount--credit' : 'wallet-amount--debit'}>
-                  {selected.amount >= 0 ? '+' : ''}{formatINR(Math.abs(selected.amount))}
+        {selectedLedger ? (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-border bg-muted/40 p-4">
+              <span className="text-xs font-medium text-muted-foreground">Amount</span>
+              <p
+                className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+                  selectedLedger.type === 'Debit' || selectedLedger.type === 'Withdrawal'
+                    ? 'text-destructive'
+                    : 'text-[var(--status-success-text)]'
+                }`}
+              >
+                {selectedLedger.type === 'Debit' || selectedLedger.type === 'Withdrawal' ? '−' : '+'}
+                {formatINR(Math.abs(selectedLedger.amount))}
+              </p>
+            </div>
+            <dl className="divide-y divide-border rounded-xl border border-border bg-card">
+              <div className="flex items-center justify-between px-4 py-3 text-sm">
+                <dt className="text-muted-foreground">Type</dt>
+                <dd className="font-medium">{selectedLedger.type}</dd>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3 text-sm">
+                <dt className="text-muted-foreground">Description</dt>
+                <dd className="text-right font-medium text-foreground">{selectedLedger.description}</dd>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3 text-sm">
+                <dt className="text-muted-foreground">Reference</dt>
+                <dd className="font-mono text-xs">{selectedLedger.party || '—'}</dd>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3 text-sm">
+                <dt className="text-muted-foreground">Balance After</dt>
+                <dd className="font-mono text-sm font-semibold tabular-nums">
+                  {formatINR(selectedLedger.balance)}
                 </dd>
               </div>
-              <div><dt>Balance After</dt><dd>{formatINR(selected.balance)}</dd></div>
-              <div><dt>Party</dt><dd>{selected.party ?? '—'}</dd></div>
-              <div><dt>Timestamp</dt><dd>{selected.date}, {selected.time}</dd></div>
+              <div className="flex items-center justify-between px-4 py-3 text-sm">
+                <dt className="text-muted-foreground">Timestamp</dt>
+                <dd className="text-xs">
+                  {selectedLedger.date}, {selectedLedger.time}
+                </dd>
+              </div>
             </dl>
-            <p className="wallet__panel-desc">{selected.description}</p>
           </div>
         ) : null}
       </SidePanel>

@@ -12,7 +12,7 @@ import {
 import DocumentPreviewModal from '../components/DocumentPreviewModal'
 import { PageHeader, Pagination } from '../components/PageHeader'
 import { ConfirmDialog, SidePanel } from '../components/ConfirmDialog'
-import { useToast } from '../components/Toast'
+import { notify as toast } from '@/lib/notify'
 import { useAdminLanguage } from '../i18n/LanguageContext'
 import {
   Button,
@@ -89,7 +89,6 @@ export default function Documents() {
     [],
     { cacheKey: 'view:/documents:fetchDocuments' },
   )
-  const { toast } = useToast()
   const [statusTab, setStatusTab] = useState<DocumentStatus>('Pending')
   const [search, setSearch] = useState('')
   const [cityFilter, setCityFilter] = useState('All Cities')

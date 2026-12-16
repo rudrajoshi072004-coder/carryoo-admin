@@ -4,6 +4,10 @@ export type IncentiveType =
   | 'Festival'
   | 'Rain'
   | 'Trip Target'
+  | 'Trip completion'
+  | 'Reduced commission'
+  | 'Zero commission'
+  | 'Earnings target'
 
 export type IncentiveStatus = 'Active' | 'Scheduled' | 'Ended'
 
@@ -18,6 +22,7 @@ export interface Incentive {
   status: IncentiveStatus
   period: string
   description: string
+  rewardLabel?: string
   targetTrips?: number
   assignedDrivers: string[]
 }
@@ -29,6 +34,10 @@ export const incentiveTypes: (IncentiveType | 'All Types')[] = [
   'Festival',
   'Rain',
   'Trip Target',
+  'Trip completion',
+  'Reduced commission',
+  'Zero commission',
+  'Earnings target',
 ]
 
 export const incentiveStatuses: (IncentiveStatus | 'All Status')[] = [

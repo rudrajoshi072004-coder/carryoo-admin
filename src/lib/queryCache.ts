@@ -34,7 +34,7 @@ export async function cachedQuery<T>(
 
   const inflight = fn()
     .then((data) => {
-      memory.set(key, { data, at: Date.now() })
+      if (memory.get(key)?.inflight === inflight) memory.set(key, { data, at: Date.now() })
       return data
     })
     .catch((error) => {
