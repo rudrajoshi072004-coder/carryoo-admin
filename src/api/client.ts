@@ -309,7 +309,18 @@ export function getApiErrorMessage(error: unknown): string {
   if (status === 429) {
     return 'Too many attempts. Please wait a minute and try again.'
   }
-  if (typeof data === 'string') return data.slice(0, 300)
+  if (typeof data === 'string') {
+    const trimmed = data.trim()
+    const looksLikeHtml =
+      trimmed.startsWith('<') &&
+      (/<!doctype\s+html/i.test(trimmed) || /<html[\s>]/i.test(trimmed) || /<body[\s>]/i.test(trimmed))
+    if (looksLikeHtml || (status !== undefined && status >= 500)) {
+      return status
+        ? `Server error (${status}). Please try again shortly.`
+        : 'Server error. Please try again shortly.'
+    }
+    return trimmed ? trimmed.slice(0, 300) : 'Request failed'
+  }
   if (data && typeof data === 'object') {
     const errors = data.errors as Record<string, unknown> | undefined
     if (errors?.detail) return String(errors.detail)
