@@ -17,6 +17,12 @@ COPY . .
 # Vite bakes this into the bundle at build time — set in Railway Variables.
 ARG VITE_API_BASE_URL=https://nashik-flow-backend-production.up.railway.app/api/v1
 ENV VITE_API_BASE_URL=$VITE_API_BASE_URL
+ARG VITE_SENTRY_DSN=
+ENV VITE_SENTRY_DSN=$VITE_SENTRY_DSN
+ARG VITE_SENTRY_ENVIRONMENT=production
+ENV VITE_SENTRY_ENVIRONMENT=$VITE_SENTRY_ENVIRONMENT
+ARG VITE_SENTRY_RELEASE=
+ENV VITE_SENTRY_RELEASE=$VITE_SENTRY_RELEASE
 
 RUN npm run build
 
