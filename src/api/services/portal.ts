@@ -224,12 +224,52 @@ export async function savePortalSettings(payload: Record<string, unknown>): Prom
   return result.data
 }
 
+function isPortalAuditLogRow(item: unknown): item is PortalAuditLogRow {
+  return Boolean(item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string')
+}
+
+export async function fetchPortalAuditLogsPage(params?: {
+  page?: number
+  page_size?: number
+  module?: string
+  action?: string
+  search?: string
+}): Promise<{ count: number; next: string | null; previous: string | null; results: PortalAuditLogRow[] }> {
+  const qs = new URLSearchParams()
+  if (params?.page) qs.set('page', String(params.page))
+  if (params?.page_size) qs.set('page_size', String(params.page_size))
+  if (params?.module && params.module !== 'all') qs.set('module', params.module)
+  if (params?.action && params.action !== 'all') qs.set('action', params.action)
+  if (params?.search?.trim()) qs.set('search', params.search.trim())
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const result = await tryPortal<{
+    count?: number
+    next?: string | null
+    previous?: string | null
+    results?: PortalAuditLogRow[]
+  }>(`/admin/portal/audit-logs/${suffix}`)
+  if (!result.data) return { count: 0, next: null, previous: null, results: [] }
+  const rows = Array.isArray(result.data.results) ? result.data.results : []
+  return {
+    count: typeof result.data.count === 'number' ? result.data.count : rows.length,
+    next: result.data.next ?? null,
+    previous: result.data.previous ?? null,
+    results: rows,
+  }
+}
+
 export async function fetchPortalAuditLogs(): Promise<PortalAuditLogRow[]> {
-  const result = await tryPortal<{ results?: PortalAuditLogRow[] } | PortalAuditLogRow[]>(
-    '/admin/portal/audit-logs/',
-  )
-  if (!result.data) return []
-  return unwrapList<PortalAuditLogRow>(result.data)
+  try {
+    return await fetchAllPages<PortalAuditLogRow>(
+      '/admin/portal/audit-logs/',
+      { page_size: 100 },
+      isPortalAuditLogRow,
+      (row) => row.id,
+    )
+  } catch (error) {
+    if (isForbidden(error)) return []
+    return []
+  }
 }
 
 export type AbuseAdminActionRow = {
