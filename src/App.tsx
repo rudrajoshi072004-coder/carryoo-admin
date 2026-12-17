@@ -1,10 +1,12 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { toast } from 'sonner'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import { AuthProvider } from '@/context/AuthContext'
 import DashboardLayout from '@/layouts/DashboardLayout'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { initAdminMonitoring } from '@/lib/monitoring'
+import { subscribeChunkRecoveryBlocked } from '@/lib/chunkRecovery'
 import { AdminLanguageProvider } from '@/i18n/LanguageContext'
 import { Toaster } from '@/components/ui/sonner'
 import { DashboardSkeleton } from '@/components/shared/LoadingSkeleton'
@@ -45,11 +47,35 @@ const SystemLogs = lazy(() => import('@/pages/SystemLogs'))
 
 initAdminMonitoring()
 
+function ChunkRecoveryToastListener() {
+  useEffect(() => {
+    return subscribeChunkRecoveryBlocked((reason) => {
+      const description =
+        reason === 'unsaved_work'
+          ? 'Save your current changes, then refresh to load the latest Admin update.'
+          : reason === 'offline'
+            ? 'You are offline. Reconnect and refresh to load this page.'
+            : 'A newer Admin build is available. Click Refresh to reload.'
+      toast.info('Admin update available', {
+        id: 'admin-chunk-update',
+        description,
+        duration: 12000,
+        action: {
+          label: 'Refresh',
+          onClick: () => window.location.reload(),
+        },
+      })
+    })
+  }, [])
+  return null
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
       <AdminLanguageProvider>
         <AuthProvider>
+          <ChunkRecoveryToastListener />
           <Toaster />
           <BrowserRouter>
             <Suspense
