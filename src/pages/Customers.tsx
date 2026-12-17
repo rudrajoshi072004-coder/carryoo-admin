@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Plus,
   Download,
   Star,
   MoreHorizontal,
@@ -861,12 +860,6 @@ export default function Customers() {
           { label: 'Home', to: '/' },
           { label: 'Customers' },
         ]}
-        actions={
-          <Button variant="primary" onClick={() => toast({ title: 'Add Customer', description: 'Customer onboarding form coming soon.', tone: 'info' })}>
-            <Plus size={16} strokeWidth={1.75} />
-            Add Customer
-          </Button>
-        }
       />
 
       {/* View Switcher: All Customers vs Flagged Customers */}
@@ -1006,13 +999,6 @@ export default function Customers() {
           <Button variant="secondary" onClick={handleExport}>
             <Download size={16} strokeWidth={1.75} />
             Export
-          </Button>
-          <Button
-            variant="primary"
-            onClick={() => toast({ title: 'Add Customer', description: 'Customer onboarding form coming soon.', tone: 'info' })}
-          >
-            <Plus size={16} strokeWidth={1.75} />
-            Add Customer
           </Button>
         </div>
       </div>
