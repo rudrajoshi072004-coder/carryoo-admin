@@ -695,6 +695,7 @@ export type FleetOwnerRow = {
   kyc_rejection_reason: string
   driver_count: number
   vehicle_count: number
+  document_count?: number
   approval_available: boolean
 }
 
@@ -730,10 +731,15 @@ export async function decideFleetDocument(id: string, action: 'approve' | 'rejec
   await api.post(`/admin/portal/fleet-vehicle-documents/${id}/${action}/`, reason ? { reason } : {})
 }
 
-export async function openFleetOwnerDocument(ownerId: string, documentId: string): Promise<void> {
+export async function fetchFleetOwnerDocumentUrl(ownerId: string, documentId: string): Promise<string | null> {
   const { data } = await api.get(`/admin/portal/fleet-owners/${ownerId}/documents/${documentId}/access/`)
   const payload = unwrapRecord<{ download_url?: string | null }>(data)
-  if (payload.download_url) window.open(payload.download_url, '_blank', 'noopener,noreferrer')
+  return payload.download_url ?? null
+}
+
+export async function openFleetOwnerDocument(ownerId: string, documentId: string): Promise<void> {
+  const url = await fetchFleetOwnerDocumentUrl(ownerId, documentId)
+  if (url) window.open(url, '_blank', 'noopener,noreferrer')
 }
 
 export async function fetchFleetOwnerDetail(id: string): Promise<Record<string, unknown>> {

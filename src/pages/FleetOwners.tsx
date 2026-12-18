@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import DocumentPreviewModal from '@/components/DocumentPreviewModal'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { SearchInput } from '@/components/shared/SearchInput'
 import { Button } from '@/components/ui/button'
@@ -10,10 +11,10 @@ import {
   decideFleetDocument,
   decideFleetOwnerKyc,
   fetchFleetOwnerDetail,
+  fetchFleetOwnerDocumentUrl,
   fetchFleetOwners,
   fetchFleetVehicleDocuments,
   openFleetDocument,
-  openFleetOwnerDocument,
   type FleetDecisionFlags,
   type FleetOwnerRow,
 } from '@/api/services/portal'
@@ -37,18 +38,57 @@ export default function FleetOwners() {
   const [kyc, setKyc] = useState('')
   const [docStatus, setDocStatus] = useState('')
   const [selected, setSelected] = useState<Record<string, unknown> | null>(null)
+  const [loadingDetail, setLoadingDetail] = useState(false)
+  const [previewDoc, setPreviewDoc] = useState<{ title: string; status: string; url: string } | null>(null)
   const [pending, setPending] = useState<PendingDecision | null>(null)
   const [saving, setSaving] = useState(false)
-  const owners = useAsyncData(() => fetchFleetOwners({ q: query, kyc_status: kyc || undefined }), [query, kyc])
-  const documents = useAsyncData(() => fetchFleetVehicleDocuments(docStatus || undefined), [docStatus])
+  const owners = useAsyncData(
+    () => fetchFleetOwners({ q: query, kyc_status: kyc || undefined }),
+    [query, kyc],
+    { cacheKey: `fleet-owners:${query}:${kyc}` },
+  )
+  const documents = useAsyncData(
+    () => fetchFleetVehicleDocuments(docStatus || undefined),
+    [docStatus],
+    { cacheKey: `fleet-vehicle-docs:${docStatus}` },
+  )
   const flags = owners.data?.flags ?? emptyFlags
   const rows = owners.data?.owners ?? []
 
   async function openOwner(row: FleetOwnerRow) {
+    setLoadingDetail(true)
     try {
       setSelected(await fetchFleetOwnerDetail(row.id))
     } catch (error) {
-      setSelected({ error: getApiErrorMessage(error) })
+      const msg = getApiErrorMessage(error)
+      toast.error(msg)
+      setSelected({ error: msg })
+    } finally {
+      setLoadingDetail(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!selected && rows.length === 1) {
+      void openOwner(rows[0])
+    }
+  }, [rows, selected])
+
+  async function previewOwnerDocument(document: Record<string, unknown>) {
+    if (!selected?.id) return
+    try {
+      const url = await fetchFleetOwnerDocumentUrl(String(selected.id), String(document.id))
+      if (!url) {
+        toast.error('Document preview URL is unavailable')
+        return
+      }
+      setPreviewDoc({
+        title: String(document.document_type).replace(/_/g, ' '),
+        status: String(document.status ?? 'pending'),
+        url,
+      })
+    } catch (error) {
+      toast.error(getApiErrorMessage(error))
     }
   }
 
@@ -98,13 +138,21 @@ export default function FleetOwners() {
       <Card>
         <CardContent className="space-y-2 p-4">
           {rows.map((row) => (
-            <button key={row.id} className="flex w-full justify-between border-b py-2 text-left" onClick={() => void openOwner(row)}>
-              <span>{row.business_name}</span>
-              <span>{row.kyc_status} · {row.driver_count} drivers · {row.vehicle_count} vehicles</span>
-            </button>
+            <div key={row.id} className="flex items-center justify-between border-b py-2 text-sm">
+              <div>
+                <p className="font-medium">{row.business_name || 'Unnamed Fleet'}</p>
+                <p className="text-xs text-muted-foreground">
+                  {row.kyc_status.replace(/_/g, ' ')} · {row.document_count ?? 0} docs · {row.driver_count} drivers · {row.vehicle_count} vehicles
+                </p>
+              </div>
+              <Button variant="outline" size="sm" onClick={() => void openOwner(row)}>
+                Review KYC
+              </Button>
+            </div>
           ))}
         </CardContent>
       </Card>
+      {loadingDetail ? <p className="text-sm text-muted-foreground">Loading owner KYC details…</p> : null}
       {selected ? (
         <Card>
           <CardContent className="space-y-3 p-4 text-sm">
@@ -119,12 +167,16 @@ export default function FleetOwners() {
             {flags.can_reject_owner_kyc ? (
               <Button variant="outline" onClick={() => setPending({ kind: 'owner', id: String(selected.id), action: 'reject' })}>Reject KYC</Button>
             ) : null}
-            {ownerDocuments.map((document) => (
-              <div key={String(document.id)} className="flex items-center justify-between border-t pt-2">
-                <span>{String(document.document_type)} · {String(document.status)}</span>
-                <Button variant="outline" onClick={() => void openFleetOwnerDocument(String(selected.id), String(document.id))}>Preview</Button>
-              </div>
-            ))}
+            {ownerDocuments.length === 0 ? (
+              <p className="text-muted-foreground">No owner KYC documents uploaded yet.</p>
+            ) : (
+              ownerDocuments.map((document) => (
+                <div key={String(document.id)} className="flex items-center justify-between border-t pt-2">
+                  <span>{String(document.document_type).replace(/_/g, ' ')} · {String(document.status)}</span>
+                  <Button variant="outline" size="sm" onClick={() => void previewOwnerDocument(document)}>Preview</Button>
+                </div>
+              ))
+            )}
             {activity.length > 0 ? <p className="font-medium">Verification history</p> : null}
             {activity.map((row) => (
               <p key={String(row.id)}>{String(row.created_at)} · {String(row.title)}{row.reason ? ` · ${String(row.reason)}` : ''}</p>
@@ -167,6 +219,13 @@ export default function FleetOwners() {
           ))}
         </CardContent>
       </Card>
+      <DocumentPreviewModal
+        open={previewDoc !== null}
+        onClose={() => setPreviewDoc(null)}
+        title={previewDoc?.title ?? 'Owner document'}
+        fileUrl={previewDoc?.url}
+        status={previewDoc?.status}
+      />
       <ConfirmDialog
         open={pending !== null}
         title={pending?.action === 'reject' ? 'Reject this submission' : 'Approve this submission'}
