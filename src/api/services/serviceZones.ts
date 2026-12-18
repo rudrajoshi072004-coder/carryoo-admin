@@ -49,6 +49,9 @@ type ZoneDriverLocation = {
   vehicle_number?: string
   speed_kmh?: string | number | null
   active_booking_id?: string | null
+  source_timestamp?: string | null
+  updated_at?: string | null
+  created_at?: string | null
 }
 
 export function listZoneDriverLocations(): Promise<ZoneDriverLocation[]> {

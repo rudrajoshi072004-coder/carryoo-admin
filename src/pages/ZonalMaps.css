@@ -597,6 +597,10 @@
   overflow: hidden;
 }
 
+.zonal-leaflet-map--dark .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
+}
+
 .cy-leaflet-driver-popup .leaflet-popup-content {
   margin: 0;
   line-height: 1.4;

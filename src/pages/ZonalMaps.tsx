@@ -51,26 +51,37 @@ import {
 } from '../data/zonalMapFleetData'
 import './ZonalMaps.css'
 
-// Tile Layers
+// Tile Layers (API-key-free supported OpenStreetMap providers)
 const BASEMAP_TILES = {
-  cartoPositron: {
-    name: 'Carto Clean (Light)',
-    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; <a href="https://carto.com/">CARTO</a> &copy; OpenStreetMap',
-    maxZoom: 19,
-  },
-  cartoDark: {
-    name: 'Dark Ops (High Contrast)',
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; <a href="https://carto.com/">CARTO</a> &copy; OpenStreetMap',
-    maxZoom: 19,
-  },
   osmStandard: {
-    name: 'OpenStreetMap Standard',
+    name: 'OpenStreetMap (Light)',
     url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
     maxZoom: 19,
   },
+  osmHot: {
+    name: 'OSM Humanitarian',
+    url: 'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, HOT',
+    maxZoom: 19,
+  },
+  osmDark: {
+    name: 'Dark Ops (High Contrast)',
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    maxZoom: 19,
+  },
+}
+
+function formatGpsTimestamp(iso: string | null | undefined): string {
+  if (!iso) return 'Unknown'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return String(iso)
+  return date.toLocaleString('en-IN', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+    timeZone: 'Asia/Kolkata',
+  })
 }
 
 // Preset color options for drawn zones
@@ -92,11 +103,6 @@ export default function ZonalMaps() {
   const { hasPermission, assignedCities, user } = useAuth()
   const canEditZones = hasPermission('zones.edit')
   const canViewFleet = hasPermission('tracking.view')
-  const cityOptions = user?.role === 'city_manager'
-    ? assignedCities.map((name) => SUPPORTED_CITIES.find(
-      (city) => city.name.toLowerCase() === name.toLowerCase(),
-    ) ?? { ...SUPPORTED_CITIES[0], id: name, name, bounds: undefined, description: '' })
-    : SUPPORTED_CITIES
 
   // Map DOM reference & instances
   const mapContainerRef = useRef<HTMLDivElement | null>(null)
@@ -110,20 +116,49 @@ export default function ZonalMaps() {
   const driversLayerGroupRef = useRef<L.LayerGroup>(L.layerGroup())
   const drawingLayerGroupRef = useRef<L.LayerGroup>(L.layerGroup())
 
-  // City & Viewport State
-  const [selectedCity, setSelectedCity] = useState<CityOption>(cityOptions[0] ?? SUPPORTED_CITIES[0])
-  const [basemapKey, setBasemapKey] = useState<keyof typeof BASEMAP_TILES>('cartoPositron')
   const [filterByViewport, setFilterByViewport] = useState(false)
   const [viewportBounds, setViewportBounds] = useState<L.LatLngBounds | null>(null)
   const [currentZoom, setCurrentZoom] = useState(13)
 
-  // Fleet & Zones Data
   const [zones, setZones] = useState<Array<ServiceZone & { color?: string }>>([])
   const [drivers, setDrivers] = useState<ZonalDriver[]>([])
   const [zoneError, setZoneError] = useState(false)
   const [fleetError, setFleetError] = useState(false)
   const [refreshing, setRefreshing] = useState(true)
   const [refreshVersion, setRefreshVersion] = useState(0)
+
+  const cityOptions = useMemo<CityOption[]>(() => {
+    if (user?.role === 'city_manager') {
+      return assignedCities.map((name) => SUPPORTED_CITIES.find(
+        (city) => city.name.toLowerCase() === name.toLowerCase(),
+      ) ?? { ...SUPPORTED_CITIES[0], id: name, name, bounds: undefined, description: '' })
+    }
+    const merged = [...SUPPORTED_CITIES]
+    for (const zone of zones) {
+      const cityName = zone.city_name?.trim()
+      if (!cityName) continue
+      if (!merged.some((c) => c.name.toLowerCase() === cityName.toLowerCase())) {
+        const center = zone.center_point ?? (
+          zone.polygon_coordinates && zone.polygon_coordinates.length >= 3
+            ? calculatePolygonCenter(zone.polygon_coordinates)
+            : SUPPORTED_CITIES[0].center
+        )
+        merged.push({
+          id: cityName,
+          name: cityName,
+          state: 'Maharashtra',
+          center,
+          zoom: 12,
+          description: `${cityName} Service Zone Operations`,
+        })
+      }
+    }
+    return merged
+  }, [user?.role, assignedCities, zones])
+
+  // City & Viewport State
+  const [selectedCity, setSelectedCity] = useState<CityOption>(SUPPORTED_CITIES[0])
+  const [basemapKey, setBasemapKey] = useState<keyof typeof BASEMAP_TILES>('osmStandard')
 
   // Layer Toggles
   const [showQuadrants, setShowQuadrants] = useState(true)
@@ -184,6 +219,7 @@ export default function ZonalMaps() {
           speedKmph: speed != null && Number.isFinite(speed) ? speed : null,
           isAvailable: location.is_online && !booking,
           currentTripId: booking,
+          updatedAt: location.source_timestamp || location.updated_at || location.created_at || null,
         }
       }) : [])
       setRefreshing(false)
@@ -478,7 +514,7 @@ export default function ZonalMaps() {
     }
 
     const center = activeZone.center_point || calculatePolygonCenter(activeZone.polygon_coordinates)
-    const quadrants = computeDirectionalQuadrants(activeZone.polygon_coordinates, center, drivers)
+    const quadrants = computeDirectionalQuadrants(activeZone, center, drivers)
 
     return {
       zone: activeZone,
@@ -524,7 +560,7 @@ export default function ZonalMaps() {
           </div>
           <div class="cy-quadrant-tooltip__sub">${q.sublabel}</div>
           <div class="cy-quadrant-tooltip__stats">
-            <strong>${q.driverCount}</strong> Drivers (${q.availableCount} Available · Target ${q.targetQuota})
+            <strong>${q.driverCount}</strong> Drivers (${q.availableCount} Available${q.targetQuota != null ? ` · Target ${q.targetQuota}` : ''})
           </div>
         </div>`,
         { permanent: false, sticky: true, className: 'cy-leaflet-quadrant-tooltip' },
@@ -666,6 +702,10 @@ export default function ZonalMaps() {
             <div class="cy-driver-popup__row">
               <span class="cy-driver-popup__label">Telemetry:</span>
               <span class="cy-driver-popup__val">${driver.speedKmph == null ? 'Unavailable' : driver.speedKmph + ' km/h'}</span>
+            </div>
+            <div class="cy-driver-popup__row">
+              <span class="cy-driver-popup__label">GPS Updated:</span>
+              <span class="cy-driver-popup__val">${escapeMapText(formatGpsTimestamp(driver.updatedAt))}</span>
             </div>
             ${
               driver.currentTripId
@@ -890,9 +930,17 @@ export default function ZonalMaps() {
         <div className="zonal-metric-card">
           <div className="zonal-metric-card__info">
             <span className="zonal-metric-card__label">Fleet Availability Ratio</span>
-            <span className="zonal-metric-card__value">{cityFleetStats.supplyRatio}%</span>
+            <span className="zonal-metric-card__value">
+              {refreshing || fleetError || !canViewFleet ? '—' : `${cityFleetStats.supplyRatio}%`}
+            </span>
             <span className="zonal-metric-card__sub">
-              {cityFleetStats.supplyRatio >= 70 ? 'Optimal Supply Health' : 'Moderate Availability'}
+              {refreshing || fleetError || !canViewFleet
+                ? 'Availability unavailable'
+                : cityFleetStats.total === 0
+                  ? 'No drivers in city'
+                  : cityFleetStats.supplyRatio >= 70
+                    ? 'Optimal Supply Health'
+                    : 'Moderate Availability'}
             </span>
           </div>
           <div
@@ -910,7 +958,11 @@ export default function ZonalMaps() {
           <div className="zonal-metric-card__info">
             <span className="zonal-metric-card__label">Directional Health</span>
             <span className="zonal-metric-card__value">
-              {directionalQuadrants?.quadrants.west.status === 'critical' ? 'West Deficit (Red)' : 'Balanced'}
+              {!directionalQuadrants
+                ? 'No Zones'
+                : Object.values(directionalQuadrants.quadrants).some((q) => q.status === 'critical')
+                  ? 'Deficit Alert'
+                  : 'Balanced'}
             </span>
             <span className="zonal-metric-card__sub">Zoom {currentZoom} · 4 Directional Partitions</span>
           </div>
@@ -1056,7 +1108,11 @@ export default function ZonalMaps() {
           )}
 
           {/* Leaflet Map DOM Node */}
-          <div ref={mapContainerRef} className="zonal-leaflet-map" id="zonal-leaflet-map" />
+          <div
+            ref={mapContainerRef}
+            className={`zonal-leaflet-map ${basemapKey === 'osmDark' ? 'zonal-leaflet-map--dark' : ''}`}
+            id="zonal-leaflet-map"
+          />
 
           {/* Heatmap Legend in bottom-left corner */}
           {showHeatmap && (
@@ -1211,11 +1267,13 @@ export default function ZonalMaps() {
                     <div className="zonal-quadrant-banner__title">
                       <Compass size={16} />
                       <strong>
-                        {directionalQuadrants?.zone.zone_name || `${selectedCity.name} Core`}
+                        {directionalQuadrants ? directionalQuadrants.zone.zone_name : `${selectedCity.name} (No Active Zones)`}
                       </strong>
                     </div>
                     <div className="zonal-quadrant-banner__desc">
-                      Divided into 4 cardinal directional sections from center point. Colored dynamically from <strong>Red (0 drivers/critical deficit)</strong> to <strong>Green (target available quota reached)</strong>.
+                      {directionalQuadrants
+                        ? <>Divided into 4 cardinal directional sections from center point. Colored dynamically from <strong>Red (0 drivers/critical deficit)</strong> to <strong>Green (target available quota reached)</strong>.</>
+                        : <>No service zones are configured for <strong>{selectedCity.name}</strong> yet. Use <strong>Draw Polygon Zone</strong> to create one.</>}
                     </div>
                   </div>
 
@@ -1270,7 +1328,7 @@ export default function ZonalMaps() {
                               <span>
                                 <strong>{q.busyCount}</strong> Busy
                               </span>
-                              <span>Target: <strong>{q.targetQuota}</strong></span>
+                              <span>{q.targetQuota != null ? <>Target: <strong>{q.targetQuota}</strong></> : 'Live count'}</span>
                             </div>
 
                             {isZero && (
@@ -1418,7 +1476,7 @@ export default function ZonalMaps() {
                                 <Phone size={12} /> {driver.phone}
                               </span>
                               <span>
-                                <Radio size={12} /> {driver.speedKmph == null ? "—" : driver.speedKmph + " km/h"}
+                                <Radio size={12} /> {driver.speedKmph == null ? "—" : driver.speedKmph + " km/h"} · {formatGpsTimestamp(driver.updatedAt)}
                               </span>
                             </div>
                           </div>
