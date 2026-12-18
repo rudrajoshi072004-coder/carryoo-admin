@@ -1,3 +1,17 @@
+export interface QuadrantSectionMeta {
+  name?: string
+  target_drivers?: number
+  label?: string
+  sublabel?: string
+  target_quota?: number
+}
+
+export interface QuadrantZoneInput {
+  city_name: string
+  polygon_coordinates?: number[][]
+  directional_sections?: Partial<Record<'north' | 'east' | 'south' | 'west', QuadrantSectionMeta>>
+}
+
 export interface CityOption {
   id: string
   name: string
@@ -32,6 +46,18 @@ export const SUPPORTED_CITIES: CityOption[] = [
       [18.6600, 73.9800],
     ],
     description: 'Industrial & IT Corridor (Hinjawadi, Magarpatta, MIDC)',
+  },
+  {
+    id: 'Pimpri-Chinchwad',
+    name: 'Pimpri-Chinchwad',
+    state: 'Maharashtra',
+    center: [18.6298, 73.7997],
+    zoom: 12,
+    bounds: [
+      [18.5500, 73.7100],
+      [18.7100, 73.8900],
+    ],
+    description: 'PCMC Automotive, Bhosari & Chakan Industrial Belt',
   },
   {
     id: 'Mumbai',
@@ -84,6 +110,7 @@ export interface ZonalDriver {
   speedKmph: number | null
   isAvailable: boolean
   currentTripId?: string | null
+  updatedAt?: string | null
 }
 
 // Point in polygon Ray-Casting algorithm for [lat, lng]
@@ -126,7 +153,7 @@ export interface DirectionalQuadrant {
   label: string
   sublabel: string
   polygonPoints: [number, number][]
-  targetQuota: number
+  targetQuota: number | null
   driverCount: number
   availableCount: number
   busyCount: number
@@ -153,28 +180,36 @@ export function interpolateAvailabilityColor(ratio: number): string {
 }
 
 export function computeDirectionalQuadrants(
-  coords: number[][],
+  zone: QuadrantZoneInput,
   center: [number, number],
   drivers: ZonalDriver[],
 ): Record<'north' | 'east' | 'south' | 'west', DirectionalQuadrant> {
-  const lats = coords.map((c) => c[0])
-  const lngs = coords.map((c) => c[1])
+  const coords: number[][] = zone.polygon_coordinates ?? []
+  const lats = coords.map((c: number[]) => c[0])
+  const lngs = coords.map((c: number[]) => c[1])
   const minLat = Math.min(...lats)
   const maxLat = Math.max(...lats)
   const minLng = Math.min(...lngs)
   const maxLng = Math.max(...lngs)
   const [cLat, cLng] = center
+  const cityLower = zone.city_name.trim().toLowerCase()
+  const cityDrivers = drivers.filter((d) => d.city.trim().toLowerCase() === cityLower)
+  const sections = zone.directional_sections
 
   const quadrantPolygons: Record<'north' | 'east' | 'south' | 'west', {
     label: string
     sublabel: string
     points: [number, number][]
-    targetQuota: number
+    targetQuota: number | null
   }> = {
     north: {
-      label: 'North Section',
-      sublabel: 'Panchavati / Dindori Naka',
-      targetQuota: 8,
+      label: sections?.north?.label?.trim() || 'North Section',
+      sublabel: sections?.north?.sublabel?.trim() || sections?.north?.name?.trim() || `${zone.city_name} North`,
+      targetQuota: typeof sections?.north?.target_drivers === 'number'
+        ? sections.north.target_drivers
+        : typeof sections?.north?.target_quota === 'number'
+          ? sections.north.target_quota
+          : null,
       points: [
         [cLat, cLng],
         [maxLat, minLng],
@@ -183,9 +218,13 @@ export function computeDirectionalQuadrants(
       ],
     },
     east: {
-      label: 'East Section',
-      sublabel: 'Dwarka / Mumbai-Agra Hwy',
-      targetQuota: 6,
+      label: sections?.east?.label?.trim() || 'East Section',
+      sublabel: sections?.east?.sublabel?.trim() || sections?.east?.name?.trim() || `${zone.city_name} East`,
+      targetQuota: typeof sections?.east?.target_drivers === 'number'
+        ? sections.east.target_drivers
+        : typeof sections?.east?.target_quota === 'number'
+          ? sections.east.target_quota
+          : null,
       points: [
         [cLat, cLng],
         [maxLat, maxLng],
@@ -194,9 +233,13 @@ export function computeDirectionalQuadrants(
       ],
     },
     south: {
-      label: 'South Section',
-      sublabel: 'Nashik Road / Deolali',
-      targetQuota: 8,
+      label: sections?.south?.label?.trim() || 'South Section',
+      sublabel: sections?.south?.sublabel?.trim() || sections?.south?.name?.trim() || `${zone.city_name} South`,
+      targetQuota: typeof sections?.south?.target_drivers === 'number'
+        ? sections.south.target_drivers
+        : typeof sections?.south?.target_quota === 'number'
+          ? sections.south.target_quota
+          : null,
       points: [
         [cLat, cLng],
         [minLat, maxLng],
@@ -205,9 +248,13 @@ export function computeDirectionalQuadrants(
       ],
     },
     west: {
-      label: 'West Section',
-      sublabel: 'Satpur & Ambad MIDC',
-      targetQuota: 10,
+      label: sections?.west?.label?.trim() || 'West Section',
+      sublabel: sections?.west?.sublabel?.trim() || sections?.west?.name?.trim() || `${zone.city_name} West`,
+      targetQuota: typeof sections?.west?.target_drivers === 'number'
+        ? sections.west.target_drivers
+        : typeof sections?.west?.target_quota === 'number'
+          ? sections.west.target_quota
+          : null,
       points: [
         [cLat, cLng],
         [minLat, minLng],
@@ -222,11 +269,12 @@ export function computeDirectionalQuadrants(
 
   for (const k of keys) {
     const q = quadrantPolygons[k]
-    const driversInQuadrant = drivers.filter((d) => isPointInPolygon([d.lat, d.lng], q.points))
+    const driversInQuadrant = cityDrivers.filter((d) => isPointInPolygon([d.lat, d.lng], q.points))
     const total = driversInQuadrant.length
     const available = driversInQuadrant.filter((d) => d.isAvailable).length
     const busy = driversInQuadrant.filter((d) => d.status === 'Busy').length
-    const ratio = Math.min(1.0, available / Math.max(1, q.targetQuota))
+    const denominator = q.targetQuota != null ? Math.max(1, q.targetQuota) : Math.max(1, total)
+    const ratio = total === 0 ? 0 : Math.min(1.0, available / denominator)
     const color = total === 0 ? '#ef4444' : interpolateAvailabilityColor(ratio)
     const status: 'optimal' | 'moderate' | 'critical' =
       total === 0 || ratio < 0.25 ? 'critical' : ratio < 0.65 ? 'moderate' : 'optimal'
