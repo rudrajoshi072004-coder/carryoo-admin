@@ -16,11 +16,13 @@ import {
   Download,
   Eye,
   CheckCircle2,
+  ShieldCheck,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Driver, DriverDocument, DriverTrip } from '@/data/driversData'
 import DocumentPreviewModal from '@/components/DocumentPreviewModal'
 import { fetchDriverBookingsAdmin } from '@/api/services/adminData'
+import { verifyPortalDriverSecureId } from '@/api/services/portal'
 import { bookingToDrawerTrip, downloadDriverDetailCsv } from '@/lib/driverExport'
 import { invalidateCache } from '@/lib/queryCache'
 import { UserBlockPanel } from '@/components/UserBlockPanel'
@@ -67,6 +69,35 @@ export default function DriverDrawer({
   const [tripsLoading, setTripsLoading] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [previewDoc, setPreviewDoc] = useState<DriverDocument | null>(null)
+  const [checksOverride, setChecksOverride] = useState<Driver['verificationChecks'] | null>(null)
+  const [checkBusy, setCheckBusy] = useState<string | null>(null)
+
+  const verificationChecks = checksOverride ?? driver?.verificationChecks ?? []
+
+  useEffect(() => {
+    setChecksOverride(null)
+  }, [driver?.id])
+
+  const handleSecureIdAction = async (
+    payload:
+      | { action: 'retry'; service_type: string }
+      | { action: 'manual_review'; check_id: string; status: 'verified' | 'mismatch' | 'failed'; note?: string },
+    busyKey: string,
+  ) => {
+    if (!driver) return
+    setCheckBusy(busyKey)
+    try {
+      const res = await verifyPortalDriverSecureId(driver.id, payload)
+      setChecksOverride(res.verification_checks)
+      toast.success('Verification updated')
+    } catch (err) {
+      toast.error('Verification action failed', {
+        description: err instanceof Error ? err.message : 'Could not update verification',
+      })
+    } finally {
+      setCheckBusy(null)
+    }
+  }
 
   useEffect(() => {
     if (!open || !driver) {
@@ -378,6 +409,87 @@ export default function DriverDrawer({
                 </section>
 
                 <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      <ShieldCheck className="h-3.5 w-3.5" /> Automated Verification (Cashfree Secure ID)
+                    </h3>
+                    <span className="text-[11px] text-muted-foreground">
+                      Ops Admin retains final KYC approval
+                    </span>
+                  </div>
+                  {verificationChecks.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No automated Secure ID checks recorded yet.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {verificationChecks.map((chk) => (
+                        <div
+                          key={chk.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 p-2.5"
+                        >
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-semibold uppercase">
+                                {chk.service_type.replace(/_/g, ' ')}
+                              </span>
+                              <StatusBadge status={chk.status} tone={chk.status} />
+                            </div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {chk.provider_reference ? `Ref: ${chk.provider_reference} • ` : ''}
+                              Attempts: {chk.attempt_count}
+                              {chk.document_expiry ? ` • Expiry: ${chk.document_expiry}` : ''}
+                              {chk.name_match_score ? ` • Name match: ${chk.name_match_score}%` : ''}
+                            </div>
+                            {chk.mismatch_reason ? (
+                              <p className="text-[11px] font-medium text-amber-600">{chk.mismatch_reason}</p>
+                            ) : null}
+                            {chk.error_code ? (
+                              <p className="text-[11px] font-medium text-destructive">Code: {chk.error_code}</p>
+                            ) : null}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={checkBusy !== null}
+                              onClick={() =>
+                                void handleSecureIdAction(
+                                  { action: 'retry', service_type: chk.service_type },
+                                  `retry-${chk.id}`,
+                                )
+                              }
+                            >
+                              {checkBusy === `retry-${chk.id}` ? 'Retrying…' : 'Retry'}
+                            </Button>
+                            {chk.status !== 'verified' ? (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={checkBusy !== null}
+                                onClick={() =>
+                                  void handleSecureIdAction(
+                                    {
+                                      action: 'manual_review',
+                                      check_id: chk.id,
+                                      status: 'verified',
+                                      note: 'Verified manually by Ops Admin',
+                                    },
+                                    `manual-${chk.id}`,
+                                  )
+                                }
+                              >
+                                {checkBusy === `manual-${chk.id}` ? 'Saving…' : 'Mark Verified'}
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                <section className="rounded-xl border border-border bg-card p-4 space-y-3">
                   <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     <Car className="h-3.5 w-3.5" /> Vehicle Details
                   </h3>
@@ -504,6 +616,87 @@ export default function DriverDrawer({
                       ) : null}
                     </TableBody>
                   </Table>
+                </section>
+
+                <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      <ShieldCheck className="h-3.5 w-3.5" /> Automated Verification (Cashfree Secure ID)
+                    </h3>
+                    <span className="text-[11px] text-muted-foreground">
+                      Ops Admin retains final KYC approval
+                    </span>
+                  </div>
+                  {verificationChecks.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No automated Secure ID checks recorded yet.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {verificationChecks.map((chk) => (
+                        <div
+                          key={chk.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 p-2.5"
+                        >
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-semibold uppercase">
+                                {chk.service_type.replace(/_/g, ' ')}
+                              </span>
+                              <StatusBadge status={chk.status} tone={chk.status} />
+                            </div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {chk.provider_reference ? `Ref: ${chk.provider_reference} • ` : ''}
+                              Attempts: {chk.attempt_count}
+                              {chk.document_expiry ? ` • Expiry: ${chk.document_expiry}` : ''}
+                              {chk.name_match_score ? ` • Name match: ${chk.name_match_score}%` : ''}
+                            </div>
+                            {chk.mismatch_reason ? (
+                              <p className="text-[11px] font-medium text-amber-600">{chk.mismatch_reason}</p>
+                            ) : null}
+                            {chk.error_code ? (
+                              <p className="text-[11px] font-medium text-destructive">Code: {chk.error_code}</p>
+                            ) : null}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={checkBusy !== null}
+                              onClick={() =>
+                                void handleSecureIdAction(
+                                  { action: 'retry', service_type: chk.service_type },
+                                  `retry-${chk.id}`,
+                                )
+                              }
+                            >
+                              {checkBusy === `retry-${chk.id}` ? 'Retrying…' : 'Retry'}
+                            </Button>
+                            {chk.status !== 'verified' ? (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={checkBusy !== null}
+                                onClick={() =>
+                                  void handleSecureIdAction(
+                                    {
+                                      action: 'manual_review',
+                                      check_id: chk.id,
+                                      status: 'verified',
+                                      note: 'Verified manually by Ops Admin',
+                                    },
+                                    `manual-${chk.id}`,
+                                  )
+                                }
+                              >
+                                {checkBusy === `manual-${chk.id}` ? 'Saving…' : 'Mark Verified'}
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </section>
               </TabsContent>
 

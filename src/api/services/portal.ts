@@ -377,6 +377,31 @@ export type PortalDocumentReviewResult = {
  * Persist approve/reject for one driver document.
  * PATCH /admin/portal/drivers/{driverId}/documents/{docId}/
  */
+export type PortalVerificationCheck = {
+  id: string
+  service_type: string
+  provider: string
+  provider_reference: string
+  status: 'pending' | 'verified' | 'mismatch' | 'failed'
+  name_matched: boolean | null
+  name_match_score: string | null
+  document_expiry: string | null
+  mismatch_reason: string
+  error_code: string
+  attempt_count: number
+  verified_at: string | null
+}
+
+export async function verifyPortalDriverSecureId(
+  driverId: string,
+  payload:
+    | { action?: 'verify' | 'retry'; service_type: string; params?: Record<string, unknown> }
+    | { action: 'manual_review'; check_id: string; status: 'verified' | 'mismatch' | 'failed'; note?: string },
+): Promise<{ verification_checks: PortalVerificationCheck[] }> {
+  const { data } = await api.post(`/admin/portal/drivers/${driverId}/verify-kyc/`, payload)
+  return unwrapRecord<{ verification_checks: PortalVerificationCheck[] }>(data)
+}
+
 export async function reviewPortalDocument(
   driverId: string,
   documentId: string,

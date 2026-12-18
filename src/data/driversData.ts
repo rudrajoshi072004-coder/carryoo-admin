@@ -13,6 +13,21 @@ export interface DriverDocument {
   rejectionReason?: string
 }
 
+export interface DriverVerificationCheck {
+  id: string
+  service_type: string
+  provider: string
+  provider_reference: string
+  status: 'pending' | 'verified' | 'mismatch' | 'failed'
+  name_matched: boolean | null
+  name_match_score: string | null
+  document_expiry: string | null
+  mismatch_reason: string
+  error_code: string
+  attempt_count: number
+  verified_at: string | null
+}
+
 export interface DriverTrip {
   id: string
   route: string
@@ -60,6 +75,7 @@ export interface Driver {
   avgTripValue: string
   totalEarnings: string
   documents: DriverDocument[]
+  verificationChecks?: DriverVerificationCheck[]
   vehicleDetails: {
     make: string
     model: string

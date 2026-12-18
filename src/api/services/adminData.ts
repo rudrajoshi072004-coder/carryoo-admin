@@ -187,6 +187,7 @@ function defaultDriver(
     avgTripValue: partial.avgTripValue ?? '₹0',
     totalEarnings: partial.totalEarnings ?? '₹0',
     documents: partial.documents ?? [],
+    verificationChecks: partial.verificationChecks ?? [],
     vehicleDetails: partial.vehicleDetails ?? {
       make: '—',
       model: '—',
@@ -278,6 +279,7 @@ function portalRowToDriver(row: PortalDriverRow, tripCount = 0): Driver {
     wallet,
     isFavorite: Boolean(row.is_favorite),
     documents: (row.documents ?? []).map(mapPortalDocument),
+    verificationChecks: ((row as { verification_checks?: Driver['verificationChecks'] }).verification_checks ?? []),
     vehicleDetails: row.vehicle_details
       ? {
           ...row.vehicle_details,
