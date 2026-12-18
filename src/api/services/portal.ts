@@ -691,6 +691,9 @@ export async function fetchPortalSuspensionEscalations(params?: {
 export type FleetOwnerRow = {
   id: string
   business_name: string
+  owner_full_name?: string
+  phone?: string
+  city?: string
   kyc_status: string
   kyc_rejection_reason: string
   driver_count: number
