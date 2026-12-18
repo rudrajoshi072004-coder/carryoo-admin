@@ -42,60 +42,69 @@ type AuthContextValue = {
 
 const AuthContext = createContext<AuthContextValue | null>(null)
 
-const REVALIDATE_INTERVAL_MS = 20_000
+const REVALIDATE_INTERVAL_MS = 60_000
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(() => getStoredUser())
   const [loading, setLoading] = useState(true)
   const lastVerifiedAtRef = useRef<number>(0)
+  const syncInFlightRef = useRef<Promise<void> | null>(null)
 
-  const syncFromServer = useCallback(async (isInitial = false) => {
-    const token = getStoredAccessToken()
-    const stored = getStoredUser()
-    if (!token || !stored) {
-      clearSession()
-      setUser(null)
-      if (isInitial) setLoading(false)
-      return
-    }
+  const syncFromServer = useCallback((isInitial = false) => {
+    if (syncInFlightRef.current) return syncInFlightRef.current
 
-    const epochAtStart = getSessionEpoch()
-    try {
-      const me = await fetchMe()
-      if (epochAtStart !== getSessionEpoch()) return
-
-      if (!isAdminRole(me.role)) {
+    const run = async () => {
+      const token = getStoredAccessToken()
+      const stored = getStoredUser()
+      if (!token || !stored) {
         clearSession()
-        invalidateCache()
         setUser(null)
+        if (isInitial) setLoading(false)
         return
       }
 
-      const currentToken = getStoredAccessToken()
-      const refresh = getStoredRefreshToken()
-      const synced: AuthUser = {
-        id: me.id,
-        phone: me.phone,
-        role: me.role,
-        city: me.city,
-        name: me.name,
-        assigned_cities: Array.isArray(me.assigned_cities) ? me.assigned_cities : [],
-        permissions: Array.isArray(me.permissions) ? me.permissions : [],
-        allowed_routes: Array.isArray(me.allowed_routes) ? me.allowed_routes : [],
+      const epochAtStart = getSessionEpoch()
+      try {
+        const me = await fetchMe()
+        if (epochAtStart !== getSessionEpoch()) return
+
+        if (!isAdminRole(me.role)) {
+          clearSession()
+          invalidateCache()
+          setUser(null)
+          return
+        }
+
+        const currentToken = getStoredAccessToken()
+        const refresh = getStoredRefreshToken()
+        const synced: AuthUser = {
+          id: me.id,
+          phone: me.phone,
+          role: me.role,
+          city: me.city,
+          name: me.name,
+          assigned_cities: Array.isArray(me.assigned_cities) ? me.assigned_cities : [],
+          permissions: Array.isArray(me.permissions) ? me.permissions : [],
+          allowed_routes: Array.isArray(me.allowed_routes) ? me.allowed_routes : [],
+        }
+        if (currentToken && refresh) {
+          persistSession(currentToken, refresh, synced)
+        }
+        lastVerifiedAtRef.current = Date.now()
+        setUser(synced)
+      } catch {
+        if (epochAtStart !== getSessionEpoch()) return
+        clearSession()
+        invalidateCache()
+        setUser(null)
+      } finally {
+        if (isInitial) setLoading(false)
+        syncInFlightRef.current = null
       }
-      if (currentToken && refresh) {
-        persistSession(currentToken, refresh, synced)
-      }
-      lastVerifiedAtRef.current = Date.now()
-      setUser(synced)
-    } catch {
-      if (epochAtStart !== getSessionEpoch()) return
-      clearSession()
-      invalidateCache()
-      setUser(null)
-    } finally {
-      if (isInitial) setLoading(false)
     }
+
+    syncInFlightRef.current = run()
+    return syncInFlightRef.current
   }, [])
 
   useEffect(() => {

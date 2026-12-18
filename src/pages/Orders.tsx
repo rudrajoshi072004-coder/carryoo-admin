@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Download, Eye, Package } from 'lucide-react'
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable'
@@ -17,10 +17,10 @@ import {
 } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useAsyncData } from '@/hooks/useAsyncData'
-import { listAllBookings } from '@/api/services/bookings'
+import { listBookingsPage } from '@/api/services/bookings'
 import { listVehicleCategories } from '@/api/services/vehicleCategories'
 import type { Booking } from '@/api/types'
-import { exportCsv, paginate } from '@/lib/utils'
+import { exportCsv } from '@/lib/utils'
 import { useAdminLanguage } from '@/i18n/LanguageContext'
 
 const PAGE_SIZE = 12
@@ -104,46 +104,52 @@ function paymentStatusLabel(order: Booking): { label: string; tone: string } {
   return { label: 'Unavailable', tone: 'outline' }
 }
 
-async function fetchOrdersData() {
-  const [bookings, categories] = await Promise.all([
-    listAllBookings(),
+async function fetchOrdersData(params: { page: number; state?: string; search?: string }) {
+  const [pageResult, categories] = await Promise.all([
+    listBookingsPage({
+      page: params.page,
+      page_size: PAGE_SIZE,
+      state: params.state,
+      search: params.search,
+    }),
     listVehicleCategories(),
   ])
   const categoryNames = new Map(categories.map((c) => [c.id, c.name]))
-  return { bookings, categoryNames }
+  return {
+    bookings: pageResult.results,
+    total: pageResult.count,
+    categoryNames,
+  }
 }
 
 export default function Orders() {
   const { t } = useAdminLanguage()
   const [params] = useSearchParams()
-  const { data, loading, error, refetch } = useAsyncData(fetchOrdersData, [])
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<(typeof STATUS_FILTERS)[number]>(() =>
     initialStatusFilter(params),
   )
   const [page, setPage] = useState(1)
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim())
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [search])
+
+  const serverState = statusFilter === 'All Status' ? undefined : statusFilter
+  const { data, loading, error, refetch } = useAsyncData(
+    () => fetchOrdersData({ page, state: serverState, search: debouncedSearch || undefined }),
+    [page, serverState, debouncedSearch],
+  )
   const [selected, setSelected] = useState<Booking | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
 
-  const filtered = useMemo(() => {
-    const list = data?.bookings ?? []
-    const q = search.trim().toLowerCase()
-    return list.filter((order) => {
-      const matchesSearch =
-        !q ||
-        order.id.toLowerCase().includes(q) ||
-        order.customer_phone?.toLowerCase().includes(q) ||
-        order.pickup_address_text.toLowerCase().includes(q) ||
-        order.drop_address_text.toLowerCase().includes(q)
-      const matchesStatus =
-        statusFilter === 'All Status' ||
-        (statusFilter === 'failed' && isMissedBooking(order.state)) ||
-        order.state === statusFilter
-      return matchesSearch && matchesStatus
-    })
-  }, [data, search, statusFilter])
-
-  const paginated = useMemo(() => paginate(filtered, page, PAGE_SIZE), [filtered, page])
+  const filtered = data?.bookings ?? []
+  const totalCount = data?.total ?? 0
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE))
 
   const openOrder = (order: Booking) => {
     setSelected(order)
@@ -328,7 +334,7 @@ export default function Orders() {
       </TableToolbar>
 
       <DataTable
-        data={paginated.items}
+        data={filtered}
         columns={columns}
         getRowKey={(o) => o.id}
         loading={loading}
@@ -352,9 +358,9 @@ export default function Orders() {
           </Button>
         }
         pagination={{
-          page: paginated.page,
-          totalPages: paginated.totalPages,
-          total: paginated.total,
+          page,
+          totalPages,
+          total: totalCount,
           pageSize: PAGE_SIZE,
           onPageChange: setPage,
         }}
