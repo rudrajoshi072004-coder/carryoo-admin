@@ -438,6 +438,7 @@ export default function DriverDrawer({
                             <div className="text-[11px] text-muted-foreground">
                               {chk.provider_reference ? `Ref: ${chk.provider_reference} • ` : ''}
                               Attempts: {chk.attempt_count}
+                              {chk.verified_at ? ` • Verified: ${new Date(chk.verified_at).toLocaleDateString('en-IN')}` : ''}
                               {chk.document_expiry ? ` • Expiry: ${chk.document_expiry}` : ''}
                               {chk.name_match_score ? ` • Name match: ${chk.name_match_score}%` : ''}
                             </div>
@@ -648,6 +649,7 @@ export default function DriverDrawer({
                             <div className="text-[11px] text-muted-foreground">
                               {chk.provider_reference ? `Ref: ${chk.provider_reference} • ` : ''}
                               Attempts: {chk.attempt_count}
+                              {chk.verified_at ? ` • Verified: ${new Date(chk.verified_at).toLocaleDateString('en-IN')}` : ''}
                               {chk.document_expiry ? ` • Expiry: ${chk.document_expiry}` : ''}
                               {chk.name_match_score ? ` • Name match: ${chk.name_match_score}%` : ''}
                             </div>
