@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import axios from 'axios'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import {
@@ -32,6 +33,7 @@ import {
   CardHeader,
   StatusPill,
 } from '../components/ui'
+import { getApiErrorMessage } from '../api/client'
 import {
   createServiceZone,
   deleteServiceZone,
@@ -126,6 +128,8 @@ export default function ZonalMaps() {
   const [fleetError, setFleetError] = useState(false)
   const [refreshing, setRefreshing] = useState(true)
   const [refreshVersion, setRefreshVersion] = useState(0)
+  const [deletingZoneId, setDeletingZoneId] = useState<string | null>(null)
+  const deletingZoneRef = useRef<string | null>(null)
 
   const cityOptions = useMemo<CityOption[]>(() => {
     if (user?.role === 'city_manager') {
@@ -483,18 +487,34 @@ export default function ZonalMaps() {
   }
 
   const handleDeleteZone = async (zoneToDelete: ServiceZone) => {
-    if (!canEditZones || !confirm(`Are you sure you want to delete zone "${zoneToDelete.zone_name}"?`)) return
+    if (!canEditZones || deletingZoneRef.current !== null) return
+    if (!confirm(`Are you sure you want to delete zone "${zoneToDelete.zone_name}"?`)) return
+    deletingZoneRef.current = zoneToDelete.id
+    setDeletingZoneId(zoneToDelete.id)
     try {
       await deleteServiceZone(zoneToDelete.id)
-    } catch {
-      toast({ title: 'Could not delete zone', tone: 'error' })
+    } catch (err) {
+      const isNetworkOrMissing =
+        !axios.isAxiosError(err) || !err.response || err.response.status === 404
+      if (isNetworkOrMissing) {
+        setRefreshVersion((v) => v + 1)
+      }
+      toast({
+        title: 'Could not delete zone',
+        description: getApiErrorMessage(err),
+        tone: 'error',
+      })
       return
+    } finally {
+      deletingZoneRef.current = null
+      setDeletingZoneId(null)
     }
 
     setZones((prev) => prev.filter((z) => z.id !== zoneToDelete.id))
     if (selectedZone?.id === zoneToDelete.id) {
       setSelectedZone(null)
     }
+    setRefreshVersion((v) => v + 1)
     toast({
       title: 'Zone Deleted',
       description: `${zoneToDelete.zone_name} has been removed.`,
@@ -1415,11 +1435,13 @@ export default function ZonalMaps() {
                                 variant="secondary"
                                 className="cy-btn--danger"
                                 size="sm"
+                                disabled={deletingZoneId === zone.id}
+                                aria-busy={deletingZoneId === zone.id}
                                 onClick={(e) => {
                                   e.stopPropagation()
-                                  handleDeleteZone(zone)
+                                  void handleDeleteZone(zone)
                                 }}
-                                title="Delete zone"
+                                title={deletingZoneId === zone.id ? 'Deleting zone...' : 'Delete zone'}
                               >
                                 <Trash2 size={13} />
                               </Button> : null}
